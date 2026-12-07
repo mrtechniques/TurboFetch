@@ -129,6 +129,7 @@ export function NewDownloadScreen({
 
       if (executionTarget === 'local_python_engine') {
         const dispatch = await dispatchToLocalPythonEngine(settings.local_engine_url, {
+          id: created.job.id,
           url: created.job.url,
           filename: created.job.filename,
           destination_dir: created.job.destination_dir,
@@ -141,6 +142,7 @@ export function NewDownloadScreen({
           connection_timeout_seconds: config.connection_timeout_seconds,
           speed_limit_kbps: config.speed_limit_kbps,
           auto_adjust_connections: config.auto_adjust_connections,
+          expected_sha256: created.job.expected_sha256,
         });
         if (!dispatch.ok) {
           setNotice(

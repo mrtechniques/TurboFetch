@@ -326,6 +326,7 @@ class TurboFetchEngine:
             job.total_bytes = caps.content_length
             job.etag = caps.fingerprint.etag
             job.last_modified = caps.fingerprint.last_modified
+            job.content_type = caps.content_type
             if not job.filename and caps.suggested_filename:
                 job.filename = caps.suggested_filename
 
@@ -482,6 +483,11 @@ class TurboFetchEngine:
             headers: dict[str, str] = {}
             if job.supports_ranges and job.total_bytes:
                 headers["Range"] = f"bytes={chunk.remaining_start_byte}-{chunk.end_byte}"
+            elif chunk.downloaded_bytes > 0:
+                # Non-range stream retry restarts from byte 0; never double-count failed attempt bytes
+                chunk.downloaded_bytes = 0
+                job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
+                self.state.record_chunk_progress(job.id, chunk)
 
             try:
                 async with session.get(job.url, headers=headers) as resp:
@@ -548,16 +554,24 @@ class TurboFetchEngine:
                             per_worker_bps = max(8192, job.speed_limit_bps // max(1, job.active_connections))
                             await asyncio.sleep(len(block) / per_worker_bps)
 
+                        payload = block
+                        if job.supports_ranges and job.total_bytes:
+                            remaining_for_chunk = max(0, (chunk.end_byte - write_offset) + 1)
+                            if remaining_for_chunk == 0:
+                                break
+                            if len(payload) > remaining_for_chunk:
+                                payload = payload[:remaining_for_chunk]
+
                         async with self._file_lock:
                             with part_path.open("r+b" if part_path.exists() else "wb") as fh:
                                 fh.seek(write_offset)
-                                fh.write(block)
-                        write_offset += len(block)
-                        chunk.downloaded_bytes += len(block)
-                        job.downloaded_bytes += len(block)
-                        tracker.record_bytes(len(block))
+                                fh.write(payload)
+                        write_offset += len(payload)
+                        chunk.downloaded_bytes += len(payload)
+                        job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
+                        tracker.record_bytes(len(payload))
 
-                        window_bytes += len(block)
+                        window_bytes += len(payload)
                         now_mono = time.monotonic()
                         if now_mono - window_start >= 0.25:
                             chunk.current_speed_bps = window_bytes / (now_mono - window_start)

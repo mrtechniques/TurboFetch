@@ -12,6 +12,10 @@ import {
   type SpeedSampleRecord,
 } from '../../types/turbofetch';
 import { apiClient } from '../../services/apiClient';
+import {
+  controlLocalPythonEngine,
+  updateLocalPythonEngineConfig,
+} from '../../services/localEngineClient';
 import { ChunkMonitorPanel } from './ChunkMonitorPanel';
 import { DownloadConfigurationPanel } from './DownloadConfigurationPanel';
 
@@ -20,6 +24,8 @@ interface DownloadDetailsPanelProps {
   chunks: ChunkRecord[];
   events: DownloadEventRecord[];
   samples: SpeedSampleRecord[];
+  localEngineReachable: boolean;
+  localEngineUrl: string;
   onRefresh: () => void;
 }
 
@@ -28,6 +34,8 @@ export function DownloadDetailsPanel({
   chunks,
   events,
   samples,
+  localEngineReachable,
+  localEngineUrl,
   onRefresh,
 }: DownloadDetailsPanelProps) {
   const [config, setConfig] = useState<DownloadConfigValues>({
@@ -70,6 +78,18 @@ export function DownloadDetailsPanel({
         speed_limit_kbps: config.speed_limit_kbps,
         auto_adjust_connections: config.auto_adjust_connections,
       });
+
+      if (job.execution_target === 'local_python_engine' && localEngineReachable) {
+        await updateLocalPythonEngineConfig(localEngineUrl, job.id, {
+          chunk_mode: config.chunk_mode,
+          requested_chunks: config.requested_chunks,
+          max_retries: config.max_retries,
+          connection_timeout_seconds: config.connection_timeout_seconds,
+          speed_limit_kbps: config.speed_limit_kbps,
+          auto_adjust_connections: config.auto_adjust_connections,
+        });
+      }
+
       onRefresh();
     } finally {
       setSavingConfig(false);
@@ -77,20 +97,40 @@ export function DownloadDetailsPanel({
   };
 
   const handleRetryFailedChunks = async () => {
+    if (job.execution_target === 'local_python_engine' && localEngineReachable) {
+      await controlLocalPythonEngine(localEngineUrl, job.id, 'retry-chunks');
+    }
     await apiClient.retryFailedChunks(job.id);
     onRefresh();
   };
 
-  // Real SVG speed graph from persisted download_speed_samples
+  // Real SVG speed & progress graphs from persisted download_speed_samples
   const maxSampleSpeed = Math.max(1024, ...samples.map((s) => s.speed_bps));
+  const maxSampleBytes = Math.max(
+    1,
+    job.total_bytes || 0,
+    ...samples.map((s) => s.downloaded_bytes),
+    job.downloaded_bytes
+  );
   const width = 560;
   const height = 100;
-  const polyline =
+  const speedPolyline =
     samples.length > 1
       ? samples
           .map((s, idx) => {
             const x = (idx / (samples.length - 1)) * width;
             const y = height - (s.speed_bps / maxSampleSpeed) * (height - 14) - 7;
+            return `${x.toFixed(1)},${y.toFixed(1)}`;
+          })
+          .join(' ')
+      : `0,${height - 7} ${width},${height - 7}`;
+
+  const progressPolyline =
+    samples.length > 1
+      ? samples
+          .map((s, idx) => {
+            const x = (idx / (samples.length - 1)) * width;
+            const y = height - (s.downloaded_bytes / maxSampleBytes) * (height - 14) - 7;
             return `${x.toFixed(1)},${y.toFixed(1)}`;
           })
           .join(' ')
@@ -138,32 +178,86 @@ export function DownloadDetailsPanel({
         </div>
       </div>
 
+      {/* Source Server Response Information */}
+      <div className="p-3.5 rounded-lg bg-[#070D1A] border border-[#1E2E4E] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono">
+        <div>
+          <div className="text-slate-500">HTTP Status</div>
+          <div className="text-slate-200 mt-0.5">{job.http_status ?? 'Pending'}</div>
+        </div>
+        <div>
+          <div className="text-slate-500">Range Support</div>
+          <div className="text-slate-200 mt-0.5">{job.supports_ranges ? '206 Partial Content' : 'Single-Stream'}</div>
+        </div>
+        <div>
+          <div className="text-slate-500">Content-Type</div>
+          <div className="text-slate-200 mt-0.5 truncate" title={job.content_type || undefined}>
+            {job.content_type || 'Unknown'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-500">ETag</div>
+          <div className="text-slate-200 mt-0.5 truncate" title={job.etag || undefined}>
+            {job.etag || 'None'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-500">Last-Modified</div>
+          <div className="text-slate-200 mt-0.5 truncate" title={job.last_modified || undefined}>
+            {job.last_modified || 'None'}
+          </div>
+        </div>
+        <div>
+          <div className="text-slate-500">Verification</div>
+          <div className="text-slate-200 mt-0.5">{job.verification_status}</div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums text-slate-300">
         <div>Downloaded: {formatBytes(job.downloaded_bytes)} ({pct}%)</div>
         <div>Remaining: {remainingBytes !== null ? formatBytes(remainingBytes) : 'Unknown'}</div>
         <div>
-          Connections: {job.active_connections} / {job.effective_chunks} ({job.chunk_mode})
+          Connections: {job.active_connections} active · {job.requested_chunks} configured ({job.chunk_mode})
         </div>
         <div>
-          Health: {job.health_status} · HTTP {job.http_status ?? '—'} · Retries {job.retry_count}
+          Health: {job.health_status} · Retries {job.retry_count} · Failures {job.failure_count}
         </div>
       </div>
 
-      {/* Live Speed Graph */}
-      <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-        <div className="flex items-center justify-between text-xs mb-2">
-          <span className="font-medium text-slate-300">Live Speed Telemetry Graph</span>
-          <span className="font-mono text-slate-400">{samples.length} measured engine samples</span>
+      {/* Live Speed & Download Progress Graphs */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
+          <div className="flex items-center justify-between text-xs mb-2">
+            <span className="font-medium text-slate-300">Live Speed Telemetry Graph</span>
+            <span className="font-mono text-slate-400">{samples.length} engine samples</span>
+          </div>
+          <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-24">
+            <polyline
+              fill="none"
+              stroke="#22D3EE"
+              strokeWidth="2"
+              strokeLinejoin="round"
+              points={speedPolyline}
+            />
+          </svg>
         </div>
-        <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-24">
-          <polyline
-            fill="none"
-            stroke="#22D3EE"
-            strokeWidth="2"
-            strokeLinejoin="round"
-            points={polyline}
-          />
-        </svg>
+
+        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
+          <div className="flex items-center justify-between text-xs mb-2">
+            <span className="font-medium text-slate-300">Download Progress Curve</span>
+            <span className="font-mono text-slate-400">
+              {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}
+            </span>
+          </div>
+          <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-24">
+            <polyline
+              fill="none"
+              stroke="#10B981"
+              strokeWidth="2"
+              strokeLinejoin="round"
+              points={progressPolyline}
+            />
+          </svg>
+        </div>
       </div>
 
       {/* Individual Chunk Monitor */}

@@ -37,6 +37,7 @@ export async function checkLocalPythonEngine(baseUrl: string): Promise<LocalEngi
 export async function dispatchToLocalPythonEngine(
   baseUrl: string,
   payload: {
+    id?: string;
     url: string;
     filename: string;
     destination_dir: string;
@@ -49,6 +50,7 @@ export async function dispatchToLocalPythonEngine(
     connection_timeout_seconds?: number;
     speed_limit_kbps?: number;
     auto_adjust_connections?: boolean;
+    expected_sha256?: string | null;
   }
 ): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -67,6 +69,38 @@ export async function dispatchToLocalPythonEngine(
       ok: false,
       error: 'Local Python engine (127.0.0.1:47820) is not running. Start turbofetch_core.ipc_server or queue for a paired device.',
     };
+  }
+}
+
+export async function controlLocalPythonEngine(
+  baseUrl: string,
+  jobId: string,
+  action: 'pause' | 'resume' | 'cancel' | 'restart' | 'retry-chunks'
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/${action}`, {
+      method: 'POST',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateLocalPythonEngineConfig(
+  baseUrl: string,
+  jobId: string,
+  config: Record<string, unknown>
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/config`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    return res.ok;
+  } catch {
+    return false;
   }
 }
 

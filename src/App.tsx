@@ -17,6 +17,8 @@ import { apiClient } from './services/apiClient';
 import {
   abortBrowserTransfer,
   checkLocalPythonEngine,
+  controlLocalPythonEngine,
+  executeBrowserSingleStreamTransfer,
   type LocalEngineHealth,
 } from './services/localEngineClient';
 import type {
@@ -147,10 +149,31 @@ export default function App() {
     id: string,
     action: 'pause' | 'resume' | 'cancel' | 'retry' | 'restart' | 'move_up' | 'move_down'
   ) => {
+    const job = jobs.find((j) => j.id === id);
     if (action === 'pause' || action === 'cancel' || action === 'restart') {
       abortBrowserTransfer(id);
     }
+
+    if (
+      job?.execution_target === 'local_python_engine' &&
+      localEngineHealth.reachable &&
+      settings?.local_engine_url &&
+      action !== 'move_up' &&
+      action !== 'move_down'
+    ) {
+      const ipcAction = action === 'retry' ? 'retry-chunks' : action;
+      await controlLocalPythonEngine(settings.local_engine_url, id, ipcAction);
+    }
+
     await apiClient.jobAction(id, action);
+
+    if (
+      job?.execution_target === 'browser_single_stream' &&
+      (action === 'resume' || action === 'retry' || action === 'restart')
+    ) {
+      void executeBrowserSingleStreamTransfer(job.id, job.url, job.filename, job.expected_sha256);
+    }
+
     await refreshData();
   };
 
@@ -270,6 +293,8 @@ export default function App() {
                   chunksByJob={chunksByJob}
                   eventsByJob={eventsByJob}
                   samplesByJob={samplesByJob}
+                  localEngineReachable={localEngineHealth.reachable}
+                  localEngineUrl={settings.local_engine_url}
                   onJobAction={handleJobAction}
                   onDeleteJob={handleDeleteJob}
                   onRefresh={() => void refreshData()}

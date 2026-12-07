@@ -166,6 +166,7 @@ class DownloadJob:
     actual_sha256: Optional[str] = None
     etag: Optional[str] = None
     last_modified: Optional[str] = None
+    content_type: Optional[str] = None
     supports_ranges: bool = False
     retry_count: int = 0
     error_message: Optional[str] = None

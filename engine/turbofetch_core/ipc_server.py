@@ -3,16 +3,29 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
 import secrets
+import subprocess
 import uuid
 from dataclasses import asdict
 from http import HTTPStatus
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
-from .downloader import TurboFetchEngine, sanitize_filename
+from .downloader import TurboFetchEngine, resolve_confined_path, sanitize_filename
 from .local_state import LocalStateStore
-from .models import ChunkMode, ChunkSizeMode, DownloadJob, DownloadProfile, DownloadStatus
+from .models import ChunkEvent, ChunkMode, ChunkSizeMode, DownloadJob, DownloadProfile, DownloadStatus
+from .telemetry import DownloadMetricsEvent
+
+
+def _open_local_path(target: Path) -> None:
+    system = platform.system().lower()
+    if system == "windows":
+        os.startfile(str(target))  # type: ignore[attr-defined]
+    elif system == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
 
 
 class LocalIPCServer:
@@ -25,8 +38,24 @@ class LocalIPCServer:
         self.host = host
         self.port = port
         self.store = LocalStateStore(db_path)
-        self.engine = TurboFetchEngine(self.store)
+        self.latest_metrics: dict[str, dict[str, Any]] = {}
+        self.recent_chunk_events: dict[str, list[dict[str, Any]]] = {}
+        self.engine = TurboFetchEngine(
+            self.store,
+            on_progress=self._on_progress,
+            on_chunk_event=self._on_chunk_event,
+        )
         self.ipc_token = os.environ.get("TURBOFETCH_IPC_TOKEN") or secrets.token_hex(24)
+
+    def _on_progress(self, job: DownloadJob, event: Optional[DownloadMetricsEvent]) -> None:
+        if event is not None:
+            self.latest_metrics[job.id] = asdict(event)
+
+    def _on_chunk_event(self, event: ChunkEvent) -> None:
+        bucket = self.recent_chunk_events.setdefault(event.download_id, [])
+        bucket.append(asdict(event))
+        if len(bucket) > 120:
+            del bucket[:-120]
 
     async def handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -72,12 +101,32 @@ class LocalIPCServer:
                 await self._send_json(writer, HTTPStatus.OK, {"jobs": jobs})
                 return
 
+            if path.startswith("/jobs/") and method == "GET":
+                segments = [s for s in path.split("/") if s]
+                if len(segments) == 3 and segments[2] == "metrics":
+                    job_id = segments[1]
+                    job = self.store.get_job(job_id)
+                    if not job:
+                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                        return
+                    await self._send_json(
+                        writer,
+                        HTTPStatus.OK,
+                        {
+                            "job": asdict(job),
+                            "metrics": self.latest_metrics.get(job_id),
+                            "chunk_events": self.recent_chunk_events.get(job_id, []),
+                        },
+                    )
+                    return
+
             if path == "/jobs" and method == "POST":
                 payload = json.loads(body_raw.decode("utf-8") or "{}")
                 url = str(payload.get("url", "")).strip()
                 if not (url.startswith("http://") or url.startswith("https://")):
                     await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid URL scheme"})
                     return
+                job_id = str(payload.get("id") or uuid.uuid4())
                 filename = sanitize_filename(str(payload.get("filename") or "download.bin"))
                 dest = str(payload.get("destination_dir") or str(Path.home() / "Downloads" / "TurboFetch"))
                 profile = DownloadProfile(payload.get("profile", DownloadProfile.MAX_SPEED.value))
@@ -89,9 +138,11 @@ class LocalIPCServer:
                 timeout_sec = max(5, min(120, int(payload.get("connection_timeout_seconds", 15))))
                 auto_adjust = bool(payload.get("auto_adjust_connections", True))
                 speed_limit_kbps = max(0, int(payload.get("speed_limit_kbps", 0)))
+                expected_sha = payload.get("expected_sha256")
+                expected_sha256 = str(expected_sha).strip().lower() if isinstance(expected_sha, str) and expected_sha.strip() else None
 
                 job = DownloadJob(
-                    id=str(uuid.uuid4()),
+                    id=job_id,
                     url=url,
                     filename=filename,
                     destination_dir=dest,
@@ -106,6 +157,7 @@ class LocalIPCServer:
                     connection_timeout_seconds=timeout_sec,
                     auto_adjust_connections=auto_adjust,
                     speed_limit_bps=(speed_limit_kbps * 1024) if speed_limit_kbps > 0 else None,
+                    expected_sha256=expected_sha256,
                 )
                 self.engine.start_job(job)
                 await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)})
@@ -145,6 +197,21 @@ class LocalIPCServer:
                         self.engine.restart_job(job_id)
                     elif action == "retry-chunks":
                         self.engine.retry_failed_chunks(job_id)
+                    elif action in ("open-file", "open-folder"):
+                        job = self.store.get_job(job_id)
+                        if not job:
+                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                            return
+                        try:
+                            target_file = resolve_confined_path(job.destination_dir, job.filename)
+                        except ValueError as err:
+                            await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(err)})
+                            return
+                        target = target_file if action == "open-file" else target_file.parent
+                        if not target.exists():
+                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": f"Path does not exist: {target}"})
+                            return
+                        _open_local_path(target)
                     else:
                         await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Unknown action"})
                         return

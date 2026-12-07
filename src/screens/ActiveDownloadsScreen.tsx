@@ -30,6 +30,8 @@ interface ActiveDownloadsScreenProps {
   chunksByJob: Record<string, ChunkRecord[]>;
   eventsByJob: Record<string, DownloadEventRecord[]>;
   samplesByJob: Record<string, SpeedSampleRecord[]>;
+  localEngineReachable: boolean;
+  localEngineUrl: string;
   onJobAction: (id: string, action: 'pause' | 'resume' | 'cancel' | 'retry' | 'restart') => void;
   onDeleteJob: (id: string) => void;
   onRefresh: () => void;
@@ -41,6 +43,8 @@ export function ActiveDownloadsScreen({
   chunksByJob,
   eventsByJob,
   samplesByJob,
+  localEngineReachable,
+  localEngineUrl,
   onJobAction,
   onDeleteJob,
   onRefresh,
@@ -145,7 +149,7 @@ export function ActiveDownloadsScreen({
                       </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
                       <span>
-                        {job.active_connections}/{job.effective_chunks} conn ({job.chunk_mode})
+                        {job.active_connections} active · {job.requested_chunks} configured ({job.chunk_mode})
                       </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
                       <span>{job.profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'}</span>
@@ -286,6 +290,8 @@ export function ActiveDownloadsScreen({
                     chunks={chunks}
                     events={eventsByJob[job.id] || []}
                     samples={samplesByJob[job.id] || []}
+                    localEngineReachable={localEngineReachable}
+                    localEngineUrl={localEngineUrl}
                     onRefresh={onRefresh}
                   />
                 )}

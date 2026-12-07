@@ -57,6 +57,7 @@ class LocalStateStore:
                     supports_ranges INTEGER NOT NULL DEFAULT 0,
                     etag TEXT,
                     last_modified TEXT,
+                    content_type TEXT,
                     expected_sha256 TEXT,
                     actual_sha256 TEXT,
                     verification_status TEXT NOT NULL DEFAULT 'pending',
@@ -86,6 +87,9 @@ class LocalStateStore:
                 );
                 """
             )
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(local_jobs)").fetchall()}
+            if "content_type" not in cols:
+                self._conn.execute("ALTER TABLE local_jobs ADD COLUMN content_type TEXT")
 
     def upsert_job(self, job: DownloadJob) -> None:
         now = time.time()
@@ -98,10 +102,10 @@ class LocalStateStore:
                     manual_chunk_size_kb, max_retries, connection_timeout_seconds,
                     auto_adjust_connections, constraint_notice,
                     total_bytes, downloaded_bytes, supports_ranges, etag,
-                    last_modified, expected_sha256, actual_sha256, verification_status,
+                    last_modified, content_type, expected_sha256, actual_sha256, verification_status,
                     speed_limit_bps, retry_count, error_message,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     chunk_mode = excluded.chunk_mode,
@@ -118,6 +122,7 @@ class LocalStateStore:
                     supports_ranges = excluded.supports_ranges,
                     etag = excluded.etag,
                     last_modified = excluded.last_modified,
+                    content_type = excluded.content_type,
                     actual_sha256 = excluded.actual_sha256,
                     verification_status = excluded.verification_status,
                     speed_limit_bps = excluded.speed_limit_bps,
@@ -146,6 +151,7 @@ class LocalStateStore:
                     1 if job.supports_ranges else 0,
                     job.etag,
                     job.last_modified,
+                    job.content_type,
                     job.expected_sha256,
                     job.actual_sha256,
                     job.verification_status,
@@ -286,6 +292,7 @@ class LocalStateStore:
             supports_ranges=bool(row["supports_ranges"]),
             etag=row["etag"],
             last_modified=row["last_modified"],
+            content_type=row["content_type"] if "content_type" in row.keys() else None,
             expected_sha256=row["expected_sha256"],
             actual_sha256=row["actual_sha256"],
             verification_status=row["verification_status"],

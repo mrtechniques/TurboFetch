@@ -115,6 +115,40 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
         </div>
       </div>
 
+      {chunks.length > 0 && (
+        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E] space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+            <span>Per-Chunk Activity Map ({chunks.length} segments)</span>
+            <span>Green: Done · Cyan: Active · Amber: Retry/Paused · Red: Failed</span>
+          </div>
+          <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${Math.min(chunks.length, 32)}, minmax(0, 1fr))` }}>
+            {chunks.map((c) => {
+              const size = c.end_byte >= c.start_byte ? c.end_byte - c.start_byte + 1 : 0;
+              const cpct = size > 0 ? Math.min(100, Math.round((c.downloaded_bytes / size) * 100)) : c.status === 'COMPLETED' ? 100 : 0;
+              const fill =
+                c.status === 'COMPLETED'
+                  ? 'bg-emerald-500'
+                  : c.status === 'FAILED'
+                    ? 'bg-red-500'
+                    : c.status === 'RETRYING' || c.status === 'PAUSED'
+                      ? 'bg-amber-400'
+                      : c.status === 'DOWNLOADING' || c.status === 'CONNECTING'
+                        ? 'bg-cyan-400'
+                        : 'bg-slate-600';
+              return (
+                <div
+                  key={c.chunk_index}
+                  title={`Chunk #${c.chunk_index + 1} (${c.status}) · ${cpct}% · ${c.start_byte}-${c.end_byte}`}
+                  className="h-2.5 bg-[#101A30] rounded-sm overflow-hidden"
+                >
+                  <div className={`h-full ${fill}`} style={{ width: `${Math.max(cpct, c.status === 'CONNECTING' ? 20 : 0)}%` }} />
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {chunks.length === 0 ? (
         <div className="p-4 rounded-lg bg-[#070D1A] border border-[#1E2E4E] text-xs text-slate-400">
           Chunk byte ranges will populate as soon as the transfer engine probes origin headers and allocates segments.

@@ -191,6 +191,34 @@ class TestAdaptiveControllerAndMonitoring(unittest.TestCase):
         self.assertEqual(loaded.chunks[0].status, ChunkStatus.COMPLETED)
         store.close()
 
+    def test_unknown_content_length_single_stream_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            part = Path(tmp) / "stream.txt.turbofetch.part"
+            target = Path(tmp) / "stream.txt"
+            payload = b"STREAM_WITHOUT_CONTENT_LENGTH"
+            part.write_bytes(payload)
+            chunks = [
+                ChunkRecord(
+                    chunk_index=0,
+                    start_byte=0,
+                    end_byte=0,
+                    downloaded_bytes=len(payload),
+                    status=ChunkStatus.COMPLETED,
+                )
+            ]
+            report = verify_and_finalize_file(
+                part,
+                target,
+                chunks,
+                expected_total_bytes=None,
+                expected_sha256=None,
+                supports_ranges=False,
+            )
+            self.assertTrue(report.ok)
+            self.assertEqual(report.actual_size, len(payload))
+            self.assertEqual(report.verification_status, "local_checksum_only")
+            self.assertTrue(target.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
