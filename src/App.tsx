@@ -22,11 +22,14 @@ import {
 import type {
   AnalyticsSummary,
   AppSettings,
+  ChunkRecord,
   DeviceRecord,
+  DownloadEventRecord,
   DownloadJob,
   DownloadProfileId,
   HistoryRecord,
   ScreenId,
+  SpeedSampleRecord,
   TelemetryPoint,
 } from './types/turbofetch';
 
@@ -39,6 +42,9 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
   const [jobs, setJobs] = useState<DownloadJob[]>([]);
+  const [chunksByJob, setChunksByJob] = useState<Record<string, ChunkRecord[]>>({});
+  const [eventsByJob, setEventsByJob] = useState<Record<string, DownloadEventRecord[]>>({});
+  const [samplesByJob, setSamplesByJob] = useState<Record<string, SpeedSampleRecord[]>>({});
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryPoint[]>([]);
@@ -54,6 +60,9 @@ export default function App() {
       setSettings(boot.settings);
       setDevices(boot.devices);
       setJobs(boot.jobs);
+      setChunksByJob(boot.chunksByJob || {});
+      setEventsByJob(boot.eventsByJob || {});
+      setSamplesByJob(boot.samplesByJob || {});
       setHistory(boot.history);
       setAnalytics(stats);
       setLoadError(null);
@@ -136,9 +145,9 @@ export default function App() {
 
   const handleJobAction = async (
     id: string,
-    action: 'pause' | 'resume' | 'cancel' | 'retry' | 'move_up' | 'move_down'
+    action: 'pause' | 'resume' | 'cancel' | 'retry' | 'restart' | 'move_up' | 'move_down'
   ) => {
-    if (action === 'pause' || action === 'cancel') {
+    if (action === 'pause' || action === 'cancel' || action === 'restart') {
       abortBrowserTransfer(id);
     }
     await apiClient.jobAction(id, action);
@@ -159,6 +168,15 @@ export default function App() {
       profile: job.profile,
       execution_target: job.execution_target,
       device_id: job.device_id || undefined,
+      chunk_mode: job.chunk_mode,
+      requested_chunks: job.requested_chunks,
+      chunk_size_mode: job.chunk_size_mode,
+      manual_chunk_size_kb: job.manual_chunk_size_kb,
+      max_retries: job.max_retries,
+      connection_timeout_seconds: job.connection_timeout_seconds,
+      speed_limit_kbps: job.speed_limit_kbps,
+      auto_adjust_connections: Boolean(job.auto_adjust_connections),
+      expected_sha256: job.expected_sha256 || undefined,
       allow_duplicate: true,
     });
     await refreshData();
@@ -249,8 +267,12 @@ export default function App() {
               {activeScreen === 'active-downloads' && (
                 <ActiveDownloadsScreen
                   jobs={jobs}
+                  chunksByJob={chunksByJob}
+                  eventsByJob={eventsByJob}
+                  samplesByJob={samplesByJob}
                   onJobAction={handleJobAction}
                   onDeleteJob={handleDeleteJob}
+                  onRefresh={() => void refreshData()}
                   onNavigate={setActiveScreen}
                 />
               )}
@@ -267,7 +289,10 @@ export default function App() {
               {activeScreen === 'completed-downloads' && (
                 <CompletedDownloadsScreen
                   jobs={jobs}
+                  localEngineReachable={localEngineHealth.reachable}
+                  localEngineUrl={settings.local_engine_url}
                   onRequeue={handleRequeueJob}
+                  onRestart={(id) => void handleJobAction(id, 'restart')}
                   onDeleteJob={handleDeleteJob}
                 />
               )}

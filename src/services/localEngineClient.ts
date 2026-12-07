@@ -1,4 +1,4 @@
-import type { DownloadProfileId } from '../types/turbofetch';
+import type { ChunkMode, ChunkSizeMode, DownloadProfileId } from '../types/turbofetch';
 import { apiClient } from './apiClient';
 
 export interface LocalEngineHealth {
@@ -41,6 +41,14 @@ export async function dispatchToLocalPythonEngine(
     filename: string;
     destination_dir: string;
     profile: DownloadProfileId;
+    chunk_mode?: ChunkMode;
+    requested_chunks?: number;
+    chunk_size_mode?: ChunkSizeMode;
+    manual_chunk_size_kb?: number;
+    max_retries?: number;
+    connection_timeout_seconds?: number;
+    speed_limit_kbps?: number;
+    auto_adjust_connections?: boolean;
   }
 ): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -74,23 +82,39 @@ export function abortBrowserTransfer(jobId: string): void {
 
 /**
  * Honest single-stream browser transfer using native Fetch ReadableStream.
- * Never simulates fake speeds: measures real received bytes directly from the network
- * and computes SHA-256 via Web Crypto before saving to browser downloads.
- * Subject to CORS policies of the remote host.
+ * Computes rolling-window smoothed speed, average speed, peak speed,
+ * verification duration, and SHA-256 verification status without simulating data.
  */
 export async function executeBrowserSingleStreamTransfer(
   jobId: string,
   url: string,
-  filename: string
+  filename: string,
+  expectedSha256?: string | null
 ): Promise<void> {
   const controller = new AbortController();
   activeBrowserControllers.set(jobId, controller);
+  const startWallMs = performance.now();
 
   try {
     await apiClient.updateJob(jobId, {
-      status: 'downloading',
+      status: 'probing',
       active_connections: 1,
+      effective_chunks: 1,
       supports_ranges: false,
+      health_status: 'single_stream',
+      chunks: [
+        {
+          chunk_index: 0,
+          chunk_id: `${jobId}:chunk_0`,
+          start_byte: 0,
+          end_byte: 0,
+          downloaded_bytes: 0,
+          status: 'CONNECTING',
+          connection_id: 'browser-stream-01',
+          retry_count: 0,
+          speed_bps: 0,
+        },
+      ],
     });
 
     const response = await fetch(url, { signal: controller.signal, mode: 'cors' });
@@ -103,12 +127,21 @@ export async function executeBrowserSingleStreamTransfer(
 
     const lenHeader = response.headers.get('content-length');
     const totalBytes = lenHeader && /^\d+$/.test(lenHeader) ? Number(lenHeader) : null;
-    await apiClient.updateJob(jobId, { total_bytes: totalBytes, active_connections: 1 });
+    await apiClient.updateJob(jobId, {
+      status: 'downloading',
+      total_bytes: totalBytes,
+      http_status: response.status,
+      active_connections: 1,
+      event_type: 'connected',
+      event_message: `HTTP ${response.status} established (single-stream browser fetch)`,
+    });
 
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
+    const windowSamples: Array<{ ts: number; bytes: number }> = [];
     let received = 0;
-    let windowBytes = 0;
+    let smoothedBps = 0;
+    let peakBps = 0;
     let lastReportTime = performance.now();
 
     while (true) {
@@ -117,30 +150,65 @@ export async function executeBrowserSingleStreamTransfer(
       if (value) {
         chunks.push(value);
         received += value.byteLength;
-        windowBytes += value.byteLength;
-
         const now = performance.now();
-        const elapsedMs = now - lastReportTime;
-        if (elapsedMs >= 450) {
-          const speedBps = Math.round((windowBytes * 1000) / elapsedMs);
-          windowBytes = 0;
+        windowSamples.push({ ts: now, bytes: value.byteLength });
+        while (windowSamples.length > 0 && windowSamples[0].ts < now - 5000) {
+          windowSamples.shift();
+        }
+
+        if (now - lastReportTime >= 400) {
+          const spanSec = Math.max(0.5, (now - windowSamples[0].ts) / 1000);
+          const windowBytes = windowSamples.reduce((acc, s) => acc + s.bytes, 0);
+          const instantBps = windowBytes / spanSec;
+          smoothedBps = smoothedBps === 0 ? instantBps : 0.3 * instantBps + 0.7 * smoothedBps;
+          peakBps = Math.max(peakBps, smoothedBps);
+          const activeElapsed = Math.max(0.1, (now - startWallMs) / 1000);
+          const avgBps = Math.round(received / activeElapsed);
           lastReportTime = now;
+
           await apiClient.updateJob(jobId, {
             downloaded_bytes: received,
-            speed_bps: speedBps,
+            speed_bps: Math.round(smoothedBps),
+            average_speed_bps: avgBps,
+            peak_speed_bps: Math.round(peakBps),
+            active_elapsed_seconds: activeElapsed,
+            wall_clock_seconds: activeElapsed,
             active_connections: 1,
+            chunks: [
+              {
+                chunk_index: 0,
+                chunk_id: `${jobId}:chunk_0`,
+                start_byte: 0,
+                end_byte: totalBytes ? Math.max(0, totalBytes - 1) : Math.max(0, received - 1),
+                downloaded_bytes: received,
+                status: 'DOWNLOADING',
+                connection_id: 'browser-stream-01',
+                http_status: response.status,
+                retry_count: 0,
+                speed_bps: Math.round(smoothedBps),
+              },
+            ],
           });
         }
       }
     }
 
+    const activeElapsedEnd = Math.max(0.1, (performance.now() - startWallMs) / 1000);
+    const verifyStart = performance.now();
     await apiClient.updateJob(jobId, {
       status: 'verifying',
       downloaded_bytes: received,
       total_bytes: totalBytes ?? received,
       speed_bps: 0,
+      average_speed_bps: Math.round(received / activeElapsedEnd),
+      peak_speed_bps: Math.round(peakBps),
+      active_elapsed_seconds: activeElapsedEnd,
       active_connections: 0,
     });
+
+    if (totalBytes !== null && totalBytes > 0 && received !== totalBytes) {
+      throw new Error(`Expected ${totalBytes} bytes, received ${received} bytes`);
+    }
 
     const merged = new Uint8Array(received);
     let offset = 0;
@@ -154,6 +222,13 @@ export async function executeBrowserSingleStreamTransfer(
       .map((b) => b.toString(16).padStart(2, '0'))
       .join('');
 
+    const verifyDur = (performance.now() - verifyStart) / 1000;
+
+    if (expectedSha256 && expectedSha256.trim().toLowerCase() !== sha256Hex) {
+      throw new Error(`SHA-256 checksum mismatch (expected ${expectedSha256}, got ${sha256Hex})`);
+    }
+
+    const verificationStatus = expectedSha256 ? 'verified_checksum' : 'local_checksum_only';
     const blob = new Blob([merged]);
     const objectUrl = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -164,18 +239,42 @@ export async function executeBrowserSingleStreamTransfer(
     anchor.remove();
     setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 
+    const wallClockEnd = (performance.now() - startWallMs) / 1000;
     await apiClient.updateJob(jobId, {
       status: 'completed',
       downloaded_bytes: received,
       total_bytes: totalBytes ?? received,
       speed_bps: 0,
+      average_speed_bps: Math.round(received / activeElapsedEnd),
+      peak_speed_bps: Math.round(peakBps),
+      active_elapsed_seconds: activeElapsedEnd,
+      wall_clock_seconds: wallClockEnd,
+      verification_duration_seconds: verifyDur,
+      verification_status: verificationStatus,
       active_connections: 0,
       actual_sha256: sha256Hex,
+      event_type: 'verified',
+      event_message:
+        verificationStatus === 'verified_checksum'
+          ? 'Verified file size and trusted SHA-256 checksum.'
+          : 'Local SHA-256 checksum calculated; no external checksum provided.',
+      chunks: [
+        {
+          chunk_index: 0,
+          chunk_id: `${jobId}:chunk_0`,
+          start_byte: 0,
+          end_byte: Math.max(0, (totalBytes ?? received) - 1),
+          downloaded_bytes: received,
+          status: 'COMPLETED',
+          connection_id: 'browser-stream-01',
+          http_status: response.status,
+          retry_count: 0,
+          speed_bps: 0,
+        },
+      ],
     });
   } catch (err) {
-    if (controller.signal.aborted) {
-      return;
-    }
+    if (controller.signal.aborted) return;
     const msg =
       err instanceof Error
         ? err.message.includes('Failed to fetch')
@@ -186,7 +285,25 @@ export async function executeBrowserSingleStreamTransfer(
       status: 'failed',
       speed_bps: 0,
       active_connections: 0,
+      health_status: 'degraded',
+      verification_status: 'failed',
       error_message: msg,
+      event_type: 'error',
+      event_message: msg,
+      chunks: [
+        {
+          chunk_index: 0,
+          chunk_id: `${jobId}:chunk_0`,
+          start_byte: 0,
+          end_byte: 0,
+          downloaded_bytes: 0,
+          status: 'FAILED',
+          connection_id: 'browser-stream-01',
+          retry_count: 1,
+          speed_bps: 0,
+          last_error: msg,
+        },
+      ],
     });
   } finally {
     activeBrowserControllers.delete(jobId);

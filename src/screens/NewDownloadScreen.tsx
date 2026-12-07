@@ -1,13 +1,15 @@
 import React, { useState } from 'react';
-import { AlertCircle, CheckCircle2, FolderOpen, Gauge, ShieldCheck, Zap } from 'lucide-react';
+import { AlertCircle, CheckCircle2, FolderOpen, ShieldCheck } from 'lucide-react';
 import { apiClient, type InspectResponse } from '../services/apiClient';
 import {
   dispatchToLocalPythonEngine,
   executeBrowserSingleStreamTransfer,
 } from '../services/localEngineClient';
+import { DownloadConfigurationPanel } from '../components/downloads/DownloadConfigurationPanel';
 import type {
   AppSettings,
   DeviceRecord,
+  DownloadConfigValues,
   DownloadProfileId,
   ExecutionTarget,
   ScreenId,
@@ -38,7 +40,23 @@ export function NewDownloadScreen({
   const [url, setUrl] = useState('');
   const [filename, setFilename] = useState('');
   const [destinationDir, setDestinationDir] = useState(settings.default_download_dir);
-  const [profile, setProfile] = useState<DownloadProfileId>(activeProfile);
+  const [config, setConfig] = useState<DownloadConfigValues>({
+    profile: activeProfile,
+    chunk_mode: settings.chunk_mode || 'automatic',
+    requested_chunks:
+      settings.chunk_mode === 'manual'
+        ? settings.manual_chunk_count || 8
+        : activeProfile === 'max_speed'
+          ? 8
+          : 4,
+    chunk_size_mode: settings.chunk_size_mode || 'automatic',
+    manual_chunk_size_kb: settings.manual_chunk_size_kb || 1024,
+    max_concurrent_downloads: settings.max_concurrent_downloads || 3,
+    max_retries: settings.max_retries ?? 5,
+    connection_timeout_seconds: settings.connection_timeout_seconds ?? 15,
+    speed_limit_kbps: settings.speed_limit_kbps ?? 0,
+    auto_adjust_connections: Boolean(settings.auto_adjust_connections ?? 1),
+  });
   const [executionTarget, setExecutionTarget] = useState<ExecutionTarget>(
     localEngineReachable ? 'local_python_engine' : 'device_queue'
   );
@@ -50,6 +68,11 @@ export function NewDownloadScreen({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const browserConstraintNotice =
+    executionTarget === 'browser_single_stream' && config.requested_chunks > 1
+      ? `Browser Single-Stream fallback executes 1 connection due to browser Fetch API limits (${config.requested_chunks} requested connections will apply when dispatched to the local Python or native engine).`
+      : null;
 
   const handleInspect = async (targetUrl = url) => {
     if (!targetUrl.trim()) {
@@ -89,11 +112,19 @@ export function NewDownloadScreen({
         url: url.trim(),
         filename: filename.trim() || inspectResult?.suggestedFilename || 'download.bin',
         destination_dir: destinationDir.trim() || settings.default_download_dir,
-        profile,
+        profile: config.profile,
         execution_target: executionTarget,
         device_id: deviceId,
         expected_sha256: expectedSha256.trim() || undefined,
         scheduled_for: scheduledFor || undefined,
+        chunk_mode: config.chunk_mode,
+        requested_chunks: config.requested_chunks,
+        chunk_size_mode: config.chunk_size_mode,
+        manual_chunk_size_kb: config.manual_chunk_size_kb,
+        max_retries: config.max_retries,
+        connection_timeout_seconds: config.connection_timeout_seconds,
+        speed_limit_kbps: config.speed_limit_kbps,
+        auto_adjust_connections: config.auto_adjust_connections,
       });
 
       if (executionTarget === 'local_python_engine') {
@@ -101,7 +132,15 @@ export function NewDownloadScreen({
           url: created.job.url,
           filename: created.job.filename,
           destination_dir: created.job.destination_dir,
-          profile,
+          profile: config.profile,
+          chunk_mode: config.chunk_mode,
+          requested_chunks: config.requested_chunks,
+          chunk_size_mode: config.chunk_size_mode,
+          manual_chunk_size_kb: config.manual_chunk_size_kb,
+          max_retries: config.max_retries,
+          connection_timeout_seconds: config.connection_timeout_seconds,
+          speed_limit_kbps: config.speed_limit_kbps,
+          auto_adjust_connections: config.auto_adjust_connections,
         });
         if (!dispatch.ok) {
           setNotice(
@@ -114,7 +153,8 @@ export function NewDownloadScreen({
         void executeBrowserSingleStreamTransfer(
           created.job.id,
           created.job.url,
-          created.job.filename
+          created.job.filename,
+          created.job.expected_sha256
         );
       }
 
@@ -233,52 +273,12 @@ export function NewDownloadScreen({
           </div>
         </div>
 
-        <div className="space-y-2.5">
-          <span className="block text-sm font-medium text-slate-200">Download Profile</span>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={() => setProfile('max_speed')}
-              className={`p-4 rounded-xl border text-left transition-colors ${
-                profile === 'max_speed'
-                  ? 'bg-[#152544] border-cyan-400/60'
-                  : 'bg-[#070D1A] border-[#1E2E4E] hover:border-slate-600'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-2 font-display text-sm font-semibold text-slate-100">
-                  <Zap className="w-4 h-4 text-cyan-400" />
-                  Maximum Speed
-                </span>
-                <span className="font-mono text-xs text-cyan-300">4–64 connections</span>
-              </div>
-              <p className="mt-1.5 text-xs text-slate-400">
-                Parallel HTTP Range chunking with throughput-oriented adaptive scaling and single-stream fallback.
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setProfile('balanced')}
-              className={`p-4 rounded-xl border text-left transition-colors ${
-                profile === 'balanced'
-                  ? 'bg-[#152544] border-cyan-400/60'
-                  : 'bg-[#070D1A] border-[#1E2E4E] hover:border-slate-600'
-              }`}
-            >
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-2 font-display text-sm font-semibold text-slate-100">
-                  <Gauge className="w-4 h-4 text-blue-400" />
-                  Balanced
-                </span>
-                <span className="font-mono text-xs text-blue-300">4–16 connections</span>
-              </div>
-              <p className="mt-1.5 text-xs text-slate-400">
-                Lower CPU and memory overhead, network-aware scheduling, ideal for mobile and background tasks.
-              </p>
-            </button>
-          </div>
-        </div>
+        <DownloadConfigurationPanel
+          value={config}
+          onChange={setConfig}
+          constraintNotice={browserConstraintNotice}
+          hideMaxConcurrent
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -298,7 +298,7 @@ export function NewDownloadScreen({
               <option value="browser_single_stream">Direct Browser Fetch (Single-Stream Fallback)</option>
             </select>
             <p className="text-xs text-slate-400">
-              Browser transfers are single-stream and subject to host CORS; native multi-connection chunking runs in Python TurboFetch Core.
+              Browser transfers are single-stream and subject to host CORS; native 1–64 connection Range chunking runs in Python TurboFetch Core.
             </p>
           </div>
 

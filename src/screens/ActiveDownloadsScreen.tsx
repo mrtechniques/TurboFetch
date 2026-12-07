@@ -1,33 +1,65 @@
 import React, { useState } from 'react';
-import { Pause, Play, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   formatBytes,
+  formatDuration,
   formatEta,
   formatSpeed,
+  type ChunkRecord,
+  type DownloadEventRecord,
   type DownloadJob,
   type ScreenId,
+  type SpeedSampleRecord,
 } from '../types/turbofetch';
 import { StatusText } from '../components/common/StatusText';
+import { DownloadDetailsPanel } from '../components/downloads/DownloadDetailsPanel';
 
 interface ActiveDownloadsScreenProps {
   jobs: DownloadJob[];
-  onJobAction: (id: string, action: 'pause' | 'resume' | 'cancel' | 'retry') => void;
+  chunksByJob: Record<string, ChunkRecord[]>;
+  eventsByJob: Record<string, DownloadEventRecord[]>;
+  samplesByJob: Record<string, SpeedSampleRecord[]>;
+  onJobAction: (id: string, action: 'pause' | 'resume' | 'cancel' | 'retry' | 'restart') => void;
   onDeleteJob: (id: string) => void;
+  onRefresh: () => void;
   onNavigate: (screen: ScreenId) => void;
 }
 
 export function ActiveDownloadsScreen({
   jobs,
+  chunksByJob,
+  eventsByJob,
+  samplesByJob,
   onJobAction,
   onDeleteJob,
+  onRefresh,
   onNavigate,
 }: ActiveDownloadsScreenProps) {
   const [filter, setFilter] = useState<'all' | 'downloading' | 'paused' | 'failed'>('all');
+  const [expandedJobId, setExpandedJobId] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const activeScope = jobs.filter((j) =>
     ['downloading', 'probing', 'verifying', 'paused', 'failed'].includes(j.status)
   );
   const filtered = activeScope.filter((j) => (filter === 'all' ? true : j.status === filter));
+
+  const copySourceUrl = async (job: DownloadJob) => {
+    await navigator.clipboard.writeText(job.url);
+    setCopiedId(job.id);
+    setTimeout(() => setCopiedId(null), 1500);
+  };
 
   return (
     <div className="space-y-5">
@@ -73,44 +105,82 @@ export function ActiveDownloadsScreen({
               job.total_bytes && job.total_bytes > 0
                 ? Math.min(100, Math.round((job.downloaded_bytes / job.total_bytes) * 100))
                 : 0;
+            const remainingBytes =
+              job.total_bytes && job.total_bytes > 0
+                ? Math.max(0, job.total_bytes - job.downloaded_bytes)
+                : null;
+            const chunks = chunksByJob[job.id] || [];
+            const completedChunks = chunks.filter((c) => c.status === 'COMPLETED').length;
+            const activeChunks = chunks.filter(
+              (c) => c.status === 'DOWNLOADING' || c.status === 'CONNECTING'
+            ).length;
+            const pendingChunks = chunks.filter(
+              (c) => c.status === 'PENDING' || c.status === 'PAUSED'
+            ).length;
+            const failedChunks = chunks.filter((c) => c.status === 'FAILED').length;
+            const isExpanded = expandedJobId === job.id;
+
             return (
               <div key={job.id} className="p-5 space-y-3">
-                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-3 flex-wrap">
                       <h3 className="text-sm font-semibold text-slate-100 truncate max-w-xl">
                         {job.filename}
                       </h3>
                       <StatusText status={job.status} />
+                      <span className="text-xs font-mono text-slate-400">
+                        Health: {job.health_status}
+                      </span>
                     </div>
                     <div className="text-xs text-slate-400 font-mono truncate">{job.url}</div>
+
                     <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300 font-mono tabular-nums pt-0.5">
-                      <span>{formatBytes(job.total_bytes)}</span>
+                      <span>
+                        {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)} ({pct}%)
+                      </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span>{pct}% complete</span>
+                      <span>
+                        Remaining {remainingBytes !== null ? formatBytes(remainingBytes) : 'Unknown'}
+                      </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
-                      <span>{job.active_connections} active connections</span>
+                      <span>
+                        {job.active_connections}/{job.effective_chunks} conn ({job.chunk_mode})
+                      </span>
                       <span className="text-slate-600" aria-hidden="true">·</span>
                       <span>{job.profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'}</span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span>Elapsed {formatDuration(job.active_elapsed_seconds)}</span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono tabular-nums text-slate-400">
+                      <span>Avg {formatSpeed(job.average_speed_bps)}</span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span>Peak {formatSpeed(job.peak_speed_bps)}</span>
+                      <span className="text-slate-600" aria-hidden="true">·</span>
+                      <span>
+                        Chunks: {completedChunks} done, {activeChunks} active, {pendingChunks} pending,{' '}
+                        {failedChunks} failed
+                      </span>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between lg:justify-end gap-6 shrink-0">
-                    <div className="text-left lg:text-right font-mono tabular-nums">
+                  <div className="flex flex-wrap items-center justify-between xl:justify-end gap-4 shrink-0">
+                    <div className="text-left xl:text-right font-mono tabular-nums">
                       <div className="text-sm font-semibold text-cyan-300">
                         {formatSpeed(job.speed_bps)}
                       </div>
                       <div className="text-xs text-slate-400">
-                        Remaining {formatEta(job.total_bytes, job.downloaded_bytes, job.speed_bps)}
+                        ETA {formatEta(job.total_bytes, job.downloaded_bytes, job.speed_bps)}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {job.status === 'downloading' ? (
                         <button
                           type="button"
                           onClick={() => onJobAction(job.id, 'pause')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-amber-400/50 text-xs text-slate-200 rounded-lg"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-amber-400/50 text-xs text-slate-200 rounded-lg whitespace-nowrap"
                         >
                           <Pause className="w-3.5 h-3.5" />
                           <span>Pause</span>
@@ -119,7 +189,7 @@ export function ActiveDownloadsScreen({
                         <button
                           type="button"
                           onClick={() => onJobAction(job.id, 'retry')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-cyan-400/50 text-xs text-cyan-300 rounded-lg"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-cyan-400/50 text-xs text-cyan-300 rounded-lg whitespace-nowrap"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>Retry</span>
@@ -128,12 +198,32 @@ export function ActiveDownloadsScreen({
                         <button
                           type="button"
                           onClick={() => onJobAction(job.id, 'resume')}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-cyan-400/50 text-xs text-cyan-300 rounded-lg"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-cyan-400/50 text-xs text-cyan-300 rounded-lg whitespace-nowrap"
                         >
                           <Play className="w-3.5 h-3.5" />
                           <span>Resume</span>
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => onJobAction(job.id, 'restart')}
+                        className="p-2 text-slate-400 hover:text-cyan-300 bg-[#070D1A] border border-[#1E2E4E] rounded-lg"
+                        title="Restart download from byte 0"
+                        aria-label={`Restart ${job.filename}`}
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => void copySourceUrl(job)}
+                        className="p-2 text-slate-400 hover:text-cyan-300 bg-[#070D1A] border border-[#1E2E4E] rounded-lg"
+                        title={copiedId === job.id ? 'URL copied' : 'Copy source URL'}
+                        aria-label={`Copy URL for ${job.filename}`}
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
 
                       <button
                         type="button"
@@ -156,6 +246,19 @@ export function ActiveDownloadsScreen({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => setExpandedJobId(isExpanded ? null : job.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#070D1A] border border-[#1E2E4E] hover:border-cyan-400/50 text-xs text-slate-200 rounded-lg whitespace-nowrap"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        <span>Details & Chunks</span>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -169,8 +272,22 @@ export function ActiveDownloadsScreen({
                   />
                 </div>
 
+                {job.constraint_notice && (
+                  <div className="text-xs text-amber-300 font-mono">{job.constraint_notice}</div>
+                )}
+
                 {job.error_message && (
                   <div className="text-xs text-red-300 font-mono">{job.error_message}</div>
+                )}
+
+                {isExpanded && (
+                  <DownloadDetailsPanel
+                    job={job}
+                    chunks={chunks}
+                    events={eventsByJob[job.id] || []}
+                    samples={samplesByJob[job.id] || []}
+                    onRefresh={onRefresh}
+                  />
                 )}
               </div>
             );

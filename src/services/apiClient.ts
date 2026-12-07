@@ -1,17 +1,25 @@
 import type {
   AnalyticsSummary,
   AppSettings,
+  ChunkMode,
+  ChunkRecord,
+  ChunkSizeMode,
   DeviceRecord,
+  DownloadEventRecord,
   DownloadJob,
   DownloadProfileId,
   ExecutionTarget,
   HistoryRecord,
+  SpeedSampleRecord,
 } from '../types/turbofetch';
 
 export interface BootstrapPayload {
   settings: AppSettings;
   devices: DeviceRecord[];
   jobs: DownloadJob[];
+  chunksByJob: Record<string, ChunkRecord[]>;
+  eventsByJob: Record<string, DownloadEventRecord[]>;
+  samplesByJob: Record<string, SpeedSampleRecord[]>;
   history: HistoryRecord[];
 }
 
@@ -61,11 +69,39 @@ export const apiClient = {
     device_id?: string;
     expected_sha256?: string;
     scheduled_for?: string;
+    chunk_mode?: ChunkMode;
+    requested_chunks?: number;
+    chunk_size_mode?: ChunkSizeMode;
+    manual_chunk_size_kb?: number;
+    max_retries?: number;
+    connection_timeout_seconds?: number;
+    speed_limit_kbps?: number;
+    auto_adjust_connections?: boolean;
     status?: string;
     allow_duplicate?: boolean;
   }): Promise<{ job: DownloadJob }> {
     return requestJson('/api/v1/jobs', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateJobConfig(
+    id: string,
+    payload: Partial<{
+      profile: DownloadProfileId;
+      chunk_mode: ChunkMode;
+      requested_chunks: number;
+      chunk_size_mode: ChunkSizeMode;
+      manual_chunk_size_kb: number;
+      max_retries: number;
+      connection_timeout_seconds: number;
+      speed_limit_kbps: number;
+      auto_adjust_connections: boolean;
+    }>
+  ): Promise<{ job: DownloadJob }> {
+    return requestJson(`/api/v1/jobs/${id}/config`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
@@ -77,10 +113,24 @@ export const apiClient = {
       downloaded_bytes: number;
       total_bytes: number | null;
       speed_bps: number;
+      average_speed_bps: number;
+      peak_speed_bps: number;
+      active_elapsed_seconds: number;
+      wall_clock_seconds: number;
+      verification_duration_seconds: number;
+      http_status: number | null;
+      health_status: string;
+      verification_status: string;
+      retry_count: number;
       active_connections: number;
+      effective_chunks: number;
+      constraint_notice: string;
       supports_ranges: boolean;
       actual_sha256: string;
       error_message: string;
+      event_type: string;
+      event_message: string;
+      chunks: Array<Record<string, unknown>>;
     }>
   ): Promise<{ job: DownloadJob }> {
     return requestJson(`/api/v1/jobs/${id}`, {
@@ -91,11 +141,17 @@ export const apiClient = {
 
   jobAction(
     id: string,
-    action: 'pause' | 'resume' | 'cancel' | 'retry' | 'move_up' | 'move_down'
+    action: 'pause' | 'resume' | 'cancel' | 'retry' | 'restart' | 'move_up' | 'move_down'
   ): Promise<{ job: DownloadJob }> {
     return requestJson(`/api/v1/jobs/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
+    });
+  },
+
+  retryFailedChunks(id: string): Promise<{ job: DownloadJob; retriedChunks: number }> {
+    return requestJson(`/api/v1/jobs/${id}/chunks/retry`, {
+      method: 'POST',
     });
   },
 

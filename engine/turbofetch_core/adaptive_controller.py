@@ -5,7 +5,15 @@ import time
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-from .models import ChunkRecord, DownloadProfile, ResourceFingerprint
+from .models import (
+    ChunkAllocationPlan,
+    ChunkMode,
+    ChunkRecord,
+    ChunkSizeMode,
+    DownloadJob,
+    DownloadProfile,
+    ResourceFingerprint,
+)
 
 _CONTENT_RANGE_RE = re.compile(
     r"^bytes\s+(?P<start>\d+)-(?P<end>\d+)/(?P<total>\d+|\*)$",
@@ -65,40 +73,110 @@ class TelemetrySample:
 
 class AdaptiveConnectionController:
     """
-    Adaptive concurrency controller for segmented HTTP Range downloads.
+    Adaptive & Manual concurrency controller for segmented HTTP Range downloads.
 
-    Enforces profile connection bounds (4-64 for Maximum Speed, 4-16 for Balanced),
-    falls back cleanly to single-stream when Range is unsupported, backs off on
-    HTTP 429/503 or rising error rates, and scales down if marginal throughput
-    per connection drops (avoiding socket saturation).
+    - Automatic mode: scales within 4-64 (Maximum Speed) or 4-16 (Balanced).
+    - Manual mode: respects user-selected 1-64 connections unless server Range
+      support, file size, throttling (429/503), or device resource limits require
+      a safer lower bound, informing the caller via constraint_notice.
     """
 
-    def __init__(self, profile: DownloadProfile) -> None:
+    def __init__(
+        self,
+        profile: DownloadProfile,
+        chunk_mode: ChunkMode = ChunkMode.AUTOMATIC,
+        manual_chunks: int = 8,
+        auto_adjust: bool = True,
+    ) -> None:
         self.profile = profile
         self.policy = PROFILE_POLICIES[profile]
-        self.current_connections = self.policy.initial_connections
+        self.chunk_mode = chunk_mode
+        self.manual_chunks = max(1, min(64, manual_chunks))
+        self.auto_adjust = auto_adjust
+        self.current_connections = (
+            self.manual_chunks if chunk_mode == ChunkMode.MANUAL else self.policy.initial_connections
+        )
+        self.last_constraint_notice: Optional[str] = None
         self._last_per_conn_bps: float = 0.0
         self._cooldown_until: float = 0.0
+
+    def resolve_initial_plan(
+        self,
+        supports_ranges: bool,
+        content_length: Optional[int],
+        chunk_size_mode: ChunkSizeMode = ChunkSizeMode.AUTOMATIC,
+        manual_chunk_size_kb: int = 1024,
+    ) -> ChunkAllocationPlan:
+        requested = self.manual_chunks if self.chunk_mode == ChunkMode.MANUAL else self.policy.initial_connections
+        floor_bytes = (
+            max(64 * 1024, manual_chunk_size_kb * 1024)
+            if chunk_size_mode == ChunkSizeMode.MANUAL
+            else (64 * 1024 if self.chunk_mode == ChunkMode.MANUAL else self.policy.min_chunk_bytes)
+        )
+
+        if not supports_ranges or content_length is None or content_length <= 0:
+            self.current_connections = 1
+            notice = (
+                f"Requested {requested} chunks, but origin server does not advertise byte-range support; using 1 stream."
+                if requested > 1
+                else None
+            )
+            self.last_constraint_notice = notice
+            return ChunkAllocationPlan(
+                effective_connections=1,
+                requested_connections=requested,
+                chunk_size_bytes=content_length or 0,
+                clamped=(requested > 1),
+                constraint_notice=notice,
+            )
+
+        max_feasible = max(1, content_length // floor_bytes)
+
+        if self.chunk_mode == ChunkMode.MANUAL:
+            effective = max(1, min(requested, max_feasible, 64))
+            clamped = effective < requested
+            notice = (
+                f"Requested {requested} connections, safely reduced to {effective} to fit {content_length} bytes above {floor_bytes // 1024} KiB chunk floor."
+                if clamped
+                else None
+            )
+            self.current_connections = effective
+            self.last_constraint_notice = notice
+            return ChunkAllocationPlan(
+                effective_connections=effective,
+                requested_connections=requested,
+                chunk_size_bytes=max(1, content_length // effective),
+                clamped=clamped,
+                constraint_notice=notice,
+            )
+
+        bounded = min(self.policy.initial_connections, max_feasible, self.policy.max_connections)
+        effective = max(min(self.policy.min_connections, max_feasible), bounded)
+        if max_feasible == 1:
+            effective = 1
+        self.current_connections = effective
+        self.last_constraint_notice = None
+        return ChunkAllocationPlan(
+            effective_connections=effective,
+            requested_connections=effective,
+            chunk_size_bytes=max(1, content_length // effective),
+            clamped=False,
+            constraint_notice=None,
+        )
 
     def initial_connection_count(
         self,
         supports_ranges: bool,
         content_length: Optional[int],
     ) -> int:
-        if not supports_ranges or content_length is None or content_length <= 0:
-            self.current_connections = 1
-            return 1
+        return self.resolve_initial_plan(supports_ranges, content_length).effective_connections
 
-        max_feasible_by_size = max(1, content_length // self.policy.min_chunk_bytes)
-        if max_feasible_by_size == 1:
-            self.current_connections = 1
-            return 1
-
-        bounded = min(self.policy.initial_connections, max_feasible_by_size, self.policy.max_connections)
-        self.current_connections = max(min(self.policy.min_connections, max_feasible_by_size), bounded)
-        return self.current_connections
-
-    def evaluate_telemetry(self, sample: TelemetrySample, supports_ranges: bool, content_length: Optional[int]) -> Tuple[int, float]:
+    def evaluate_telemetry(
+        self,
+        sample: TelemetrySample,
+        supports_ranges: bool,
+        content_length: Optional[int],
+    ) -> Tuple[int, float]:
         """
         Evaluate recent network and device telemetry.
         Returns (recommended_connections, backoff_delay_seconds).
@@ -108,26 +186,36 @@ class AdaptiveConnectionController:
             return 1, 0.0
 
         now = sample.timestamp or time.monotonic()
+        min_floor = 1 if self.chunk_mode == ChunkMode.MANUAL else self.policy.min_connections
 
-        # Respect explicit server throttling (HTTP 429 / 503)
+        # Always respect explicit server throttling (HTTP 429 / 503), even in Manual Mode
         if sample.rate_limited_429 or sample.service_unavailable_503:
-            reduced = max(self.policy.min_connections, int(self.current_connections * self.policy.scale_down_factor))
+            reduced = max(min_floor, int(self.current_connections * self.policy.scale_down_factor))
             self.current_connections = reduced
             delay = sample.retry_after_seconds if sample.retry_after_seconds is not None else 5.0
             delay = max(1.0, min(delay, 60.0))
             self._cooldown_until = now + max(delay, 10.0)
+            self.last_constraint_notice = (
+                f"Origin server throttled requests (HTTP 429/503); reduced active connections to {reduced}."
+            )
             return self.current_connections, delay
 
         # Resource pressure check (CPU / Memory)
         if sample.cpu_percent > self.policy.max_cpu_percent or sample.memory_percent > self.policy.max_memory_percent:
-            self.current_connections = max(self.policy.min_connections, self.current_connections - 2)
+            self.current_connections = max(min_floor, self.current_connections - 2)
+            self.last_constraint_notice = (
+                f"Device CPU/memory ceiling reached; capped active connections at {self.current_connections}."
+            )
             return self.current_connections, 0.0
 
         # Error burst backoff
         if sample.error_count >= 2:
-            self.current_connections = max(self.policy.min_connections, int(self.current_connections * self.policy.scale_down_factor))
+            self.current_connections = max(min_floor, int(self.current_connections * self.policy.scale_down_factor))
             self._cooldown_until = now + 8.0
             return self.current_connections, 1.5
+
+        if not self.auto_adjust or self.chunk_mode == ChunkMode.MANUAL:
+            return self.current_connections, 0.0
 
         if now < self._cooldown_until:
             return self.current_connections, 0.0
@@ -137,7 +225,6 @@ class AdaptiveConnectionController:
         max_feasible = max(1, content_length // self.policy.min_chunk_bytes)
         upper_bound = min(self.policy.max_connections, max_feasible)
 
-        # If adding connections reduced per-connection throughput significantly without overall gain, hold or trim
         if self._last_per_conn_bps > 0 and per_conn_bps < self._last_per_conn_bps * 0.55 and sample.avg_rtt_ms > 250:
             self.current_connections = max(self.policy.min_connections, self.current_connections - 1)
         elif sample.avg_rtt_ms < 220 and self.current_connections < upper_bound:
@@ -150,22 +237,79 @@ class AdaptiveConnectionController:
     def allocate_chunks(
         content_length: int,
         connections: int,
-        min_chunk_bytes: int = 262144,
+        min_chunk_bytes: int = 65536,
+        chunk_size_mode: ChunkSizeMode = ChunkSizeMode.AUTOMATIC,
+        manual_chunk_size_kb: int = 1024,
     ) -> list[ChunkRecord]:
+        """
+        Partition [0, content_length - 1] into strictly contiguous, non-overlapping byte ranges.
+        """
         if content_length <= 0:
             return []
-        effective_conns = max(1, min(connections, max(1, content_length // min_chunk_bytes)))
-        base_size = content_length // effective_conns
-        remainder = content_length % effective_conns
+
+        if chunk_size_mode == ChunkSizeMode.MANUAL and manual_chunk_size_kb > 0:
+            target_size = max(65536, manual_chunk_size_kb * 1024)
+            # Keep total chunk records bounded cleanly so metadata stays fast while respecting manual size
+            chunk_count = max(1, min(256, (content_length + target_size - 1) // target_size))
+        else:
+            chunk_count = max(1, min(connections, max(1, content_length // max(1, min_chunk_bytes))))
+
+        base_size = content_length // chunk_count
+        remainder = content_length % chunk_count
 
         chunks: list[ChunkRecord] = []
         cursor = 0
-        for idx in range(effective_conns):
+        for idx in range(chunk_count):
             size = base_size + (1 if idx < remainder else 0)
             end = cursor + size - 1
             chunks.append(ChunkRecord(chunk_index=idx, start_byte=cursor, end_byte=end))
             cursor = end + 1
         return chunks
+
+    @staticmethod
+    def apply_safe_runtime_config(
+        job: DownloadJob,
+        *,
+        chunk_mode: Optional[ChunkMode] = None,
+        requested_chunks: Optional[int] = None,
+        speed_limit_bps: Optional[int] = None,
+        max_retries: Optional[int] = None,
+        connection_timeout_seconds: Optional[int] = None,
+        auto_adjust_connections: Optional[bool] = None,
+    ) -> Optional[str]:
+        """
+        Safely apply configuration changes to an active download without altering
+        existing chunk byte boundaries or invalidating completed chunks.
+        """
+        boundary_preserving_notice: Optional[str] = None
+
+        if speed_limit_bps is not None:
+            job.speed_limit_bps = max(0, speed_limit_bps)
+        if max_retries is not None:
+            job.max_retries = max(0, min(20, max_retries))
+        if connection_timeout_seconds is not None:
+            job.connection_timeout_seconds = max(5, min(120, connection_timeout_seconds))
+        if auto_adjust_connections is not None:
+            job.auto_adjust_connections = auto_adjust_connections
+
+        if chunk_mode is not None and chunk_mode != job.chunk_mode:
+            job.chunk_mode = chunk_mode
+            boundary_preserving_notice = (
+                "Chunk control mode updated safely; completed chunks and existing segment boundaries remain intact."
+            )
+
+        if requested_chunks is not None:
+            clamped = max(1, min(64, requested_chunks))
+            if clamped != job.requested_chunks:
+                job.requested_chunks = clamped
+                boundary_preserving_notice = (
+                    f"Connection target updated to {clamped}; active and completed chunk boundaries preserved."
+                )
+
+        if boundary_preserving_notice:
+            job.constraint_notice = boundary_preserving_notice
+
+        return boundary_preserving_notice
 
     @staticmethod
     def validate_content_range(

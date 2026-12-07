@@ -1,30 +1,36 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import re
+import time
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import unquote, urlparse
 
 try:
     import aiohttp
-except ImportError:  # pragma: no cover - allows unit tests & IPC inspection without aiohttp
+except ImportError:  # pragma: no cover
     aiohttp = None  # type: ignore[assignment]
 
 from .adaptive_controller import AdaptiveConnectionController, TelemetrySample
 from .local_state import LocalStateStore
 from .models import (
+    ChunkEvent,
+    ChunkMode,
     ChunkRecord,
+    ChunkSizeMode,
     ChunkStatus,
     DownloadJob,
     DownloadStatus,
     ResourceFingerprint,
     ServerCapabilities,
 )
+from .telemetry import DownloadMetricsEvent, SpeedTelemetryTracker
+from .verifier import verify_and_finalize_file
 
-ProgressCallback = Callable[[DownloadJob], None]
+ProgressCallback = Callable[[DownloadJob, Optional[DownloadMetricsEvent]], None]
+ChunkEventCallback = Callable[[ChunkEvent], None]
 
 
 def sanitize_filename(name: str) -> str:
@@ -43,32 +49,31 @@ def resolve_confined_path(destination_dir: str, filename: str) -> Path:
     return target
 
 
-async def compute_sha256_async(file_path: Path) -> str:
-    def _hash() -> str:
-        digest = hashlib.sha256()
-        with file_path.open("rb") as fh:
-            while block := fh.read(1024 * 1024):
-                digest.update(block)
-        return digest.hexdigest()
-
-    return await asyncio.to_thread(_hash)
-
-
 class TurboFetchEngine:
     """
-    Asynchronous parallel HTTP Range download engine.
-    Runs locally on the user's device and writes directly to preallocated disk files.
+    Asynchronous parallel HTTP Range download engine with live chunk-level events,
+    per-range locking, independent failed-chunk recovery, and 8-step integrity verification.
     """
 
-    def __init__(self, state_store: LocalStateStore, on_progress: Optional[ProgressCallback] = None) -> None:
+    def __init__(
+        self,
+        state_store: LocalStateStore,
+        on_progress: Optional[ProgressCallback] = None,
+        on_chunk_event: Optional[ChunkEventCallback] = None,
+    ) -> None:
         self.state = state_store
         self.on_progress = on_progress
+        self.on_chunk_event = on_chunk_event
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
+        self._active_jobs: dict[str, DownloadJob] = {}
+        self._trackers: dict[str, SpeedTelemetryTracker] = {}
         self._pause_events: dict[str, asyncio.Event] = {}
+        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._chunk_locks: dict[tuple[str, int], asyncio.Lock] = {}
         self._cancel_flags: set[str] = set()
         self._file_lock = asyncio.Lock()
 
-    async def probe_server(self, url: str) -> ServerCapabilities:
+    async def probe_server(self, url: str, timeout_seconds: int = 15) -> ServerCapabilities:
         if aiohttp is None:
             raise RuntimeError("aiohttp is required for HTTP transport. Install with: pip install -r requirements.txt")
 
@@ -76,7 +81,7 @@ class TurboFetchEngine:
         if parsed.scheme not in ("http", "https"):
             raise ValueError("Only http and https URLs are supported")
 
-        timeout = aiohttp.ClientTimeout(total=15, connect=8)
+        timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(timeout_seconds, 10))
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.head(url, allow_redirects=True) as resp:
                 accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
@@ -102,6 +107,7 @@ class TurboFetchEngine:
                     ),
                     content_type=content_type,
                     suggested_filename=filename,
+                    http_status=resp.status,
                     is_hls=is_hls,
                     is_dash=is_dash,
                 )
@@ -114,32 +120,118 @@ class TurboFetchEngine:
         path_name = Path(urlparse(url).path).name
         return sanitize_filename(unquote(path_name)) if path_name else "download.bin"
 
-    def start_job(self, job: DownloadJob) -> None:
+    def start_job(self, job: DownloadJob) -> asyncio.Task[None]:
         self._cancel_flags.discard(job.id)
         event = self._pause_events.setdefault(job.id, asyncio.Event())
         event.set()
+        tracker = self._trackers.setdefault(job.id, SpeedTelemetryTracker())
+        tracker.mark_started()
+        self._active_jobs[job.id] = job
         self.state.upsert_job(job)
-        task = asyncio.create_task(self._run_job(job))
+        task = asyncio.create_task(self._run_job(job, tracker))
         self._active_tasks[job.id] = task
+        return task
+
+    def restart_job(self, job_id: str) -> Optional[DownloadJob]:
+        self.cancel_job(job_id)
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+        if not job:
+            return None
+        self.state.invalidate_job_chunks(job_id)
+        job.chunks = []
+        job.downloaded_bytes = 0
+        job.retry_count = 0
+        job.speed_bps = 0.0
+        job.average_speed_bps = 0.0
+        job.peak_speed_bps = 0.0
+        job.active_elapsed_seconds = 0.0
+        job.wall_clock_seconds = 0.0
+        job.verification_duration_seconds = 0.0
+        job.verification_status = "pending"
+        job.error_message = None
+        job.status = DownloadStatus.QUEUED
+        self._trackers[job_id] = SpeedTelemetryTracker()
+        self.start_job(job)
+        return job
+
+    def retry_failed_chunks(self, job_id: str) -> Optional[DownloadJob]:
+        """Independently reset and resume only FAILED chunks without discarding COMPLETED chunks."""
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+        if not job:
+            return None
+        for chunk in job.chunks:
+            if chunk.status == ChunkStatus.FAILED:
+                chunk.status = ChunkStatus.PENDING
+                chunk.last_error = None
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
+        job.status = DownloadStatus.QUEUED
+        job.error_message = None
+        self.start_job(job)
+        return job
+
+    def update_job_config(
+        self,
+        job_id: str,
+        *,
+        chunk_mode: Optional[ChunkMode] = None,
+        requested_chunks: Optional[int] = None,
+        speed_limit_bps: Optional[int] = None,
+        max_retries: Optional[int] = None,
+        connection_timeout_seconds: Optional[int] = None,
+        auto_adjust_connections: Optional[bool] = None,
+    ) -> Optional[DownloadJob]:
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+        if not job:
+            return None
+
+        AdaptiveConnectionController.apply_safe_runtime_config(
+            job,
+            chunk_mode=chunk_mode,
+            requested_chunks=requested_chunks,
+            speed_limit_bps=speed_limit_bps,
+            max_retries=max_retries,
+            connection_timeout_seconds=connection_timeout_seconds,
+            auto_adjust_connections=auto_adjust_connections,
+        )
+        self.state.upsert_job(job)
+        self._emit(job)
+        return job
 
     def pause_job(self, job_id: str) -> None:
         if job_id in self._pause_events:
             self._pause_events[job_id].clear()
-        job = self.state.get_job(job_id)
+        if job_id in self._trackers:
+            self._trackers[job_id].mark_paused()
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
         if job:
             job.status = DownloadStatus.PAUSED
             job.active_connections = 0
             job.speed_bps = 0.0
+            for c in job.chunks:
+                if c.status in (ChunkStatus.CONNECTING, ChunkStatus.DOWNLOADING, ChunkStatus.RETRYING):
+                    c.status = ChunkStatus.PAUSED
+                    c.current_speed_bps = 0.0
+                    self.state.record_chunk_progress(job.id, c)
+                    self._emit_chunk(job.id, c)
             self.state.upsert_job(job)
+            self._emit(job)
 
     def resume_job(self, job_id: str) -> None:
-        job = self.state.get_job(job_id)
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
         if not job:
             return
+        if job_id in self._trackers:
+            self._trackers[job_id].mark_resumed()
+        for c in job.chunks:
+            if c.status == ChunkStatus.PAUSED:
+                c.status = ChunkStatus.PENDING
+                self.state.record_chunk_progress(job.id, c)
         if job_id in self._pause_events and job_id in self._active_tasks and not self._active_tasks[job_id].done():
             job.status = DownloadStatus.DOWNLOADING
             self.state.upsert_job(job)
             self._pause_events[job_id].set()
+            self._emit(job)
         else:
             self.start_job(job)
 
@@ -150,25 +242,75 @@ class TurboFetchEngine:
         task = self._active_tasks.get(job_id)
         if task and not task.done():
             task.cancel()
-        job = self.state.get_job(job_id)
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
         if job:
             job.status = DownloadStatus.CANCELLED
             job.active_connections = 0
             job.speed_bps = 0.0
+            for c in job.chunks:
+                if c.status != ChunkStatus.COMPLETED:
+                    c.status = ChunkStatus.CANCELLED
+                    c.current_speed_bps = 0.0
+                    self.state.record_chunk_progress(job.id, c)
+                    self._emit_chunk(job.id, c)
             self.state.upsert_job(job)
+            self._emit(job)
 
-    async def _run_job(self, job: DownloadJob) -> None:
+    def _emit_chunk(self, job_id: str, chunk: ChunkRecord) -> None:
+        chunk.last_activity_at = chunk.last_activity_at or time.time()
+        if self.on_chunk_event:
+            self.on_chunk_event(
+                ChunkEvent(
+                    download_id=job_id,
+                    chunk_id=chunk.chunk_id or f"{job_id}:chunk_{chunk.chunk_index}",
+                    chunk_index=chunk.chunk_index,
+                    byte_start=chunk.start_byte,
+                    byte_end=chunk.end_byte,
+                    chunk_size=chunk.total_bytes,
+                    downloaded_bytes=chunk.downloaded_bytes,
+                    progress=chunk.progress_percent,
+                    speed=chunk.current_speed_bps,
+                    status=chunk.status.value,
+                    retry_count=chunk.retry_count,
+                    connection_id=chunk.connection_id,
+                    timestamp=chunk.last_activity_at,
+                    error=chunk.last_error,
+                )
+            )
+
+    def _emit(self, job: DownloadJob, errors: Optional[list[str]] = None) -> None:
+        tracker = self._trackers.get(job.id)
+        event = tracker.sample(job, errors=errors) if tracker else None
+        if event:
+            job.speed_bps = event.smoothed_speed_bps
+            job.average_speed_bps = event.average_speed_bps
+            job.peak_speed_bps = event.peak_speed_bps
+            job.active_elapsed_seconds = event.active_elapsed_seconds
+            job.wall_clock_seconds = event.wall_clock_seconds
+            job.verification_duration_seconds = event.verification_duration_seconds
+        if self.on_progress:
+            self.on_progress(job, event)
+
+    async def _run_job(self, job: DownloadJob, tracker: SpeedTelemetryTracker) -> None:
         if aiohttp is None:
             job.status = DownloadStatus.FAILED
+            job.health_status = "degraded"
             job.error_message = "aiohttp package not installed in local Python environment"
             self.state.upsert_job(job)
+            self._emit(job, [job.error_message])
             return
 
-        controller = AdaptiveConnectionController(job.profile)
+        controller = AdaptiveConnectionController(
+            profile=job.profile,
+            chunk_mode=job.chunk_mode,
+            manual_chunks=job.requested_chunks,
+            auto_adjust=job.auto_adjust_connections,
+        )
         try:
             job.status = DownloadStatus.PROBING
             self.state.upsert_job(job)
-            caps = await self.probe_server(job.url)
+            caps = await self.probe_server(job.url, timeout_seconds=job.connection_timeout_seconds)
+            job.http_status = caps.http_status
 
             previous_fp = ResourceFingerprint(
                 etag=job.etag,
@@ -194,65 +336,115 @@ class TurboFetchEngine:
                 with part_path.open("wb") as fh:
                     fh.truncate(job.total_bytes)
 
+            plan = controller.resolve_initial_plan(
+                supports_ranges=caps.supports_ranges,
+                content_length=caps.content_length,
+                chunk_size_mode=job.chunk_size_mode,
+                manual_chunk_size_kb=job.manual_chunk_size_kb,
+            )
+            job.effective_chunks = plan.effective_connections
+            if plan.constraint_notice:
+                job.constraint_notice = plan.constraint_notice
+            job.health_status = "healthy" if caps.supports_ranges else "single_stream"
+
             if not job.chunks:
-                conns = controller.initial_connection_count(caps.supports_ranges, caps.content_length)
                 if caps.supports_ranges and caps.content_length:
                     job.chunks = controller.allocate_chunks(
                         caps.content_length,
-                        conns,
-                        controller.policy.min_chunk_bytes,
+                        plan.effective_connections,
+                        min_chunk_bytes=65536 if job.chunk_mode == ChunkMode.MANUAL else controller.policy.min_chunk_bytes,
+                        chunk_size_mode=job.chunk_size_mode,
+                        manual_chunk_size_kb=job.manual_chunk_size_kb,
                     )
                 else:
                     end = (caps.content_length - 1) if caps.content_length else 0
                     job.chunks = [ChunkRecord(chunk_index=0, start_byte=0, end_byte=end)]
+
+                for c in job.chunks:
+                    c.chunk_id = f"{job.id}:chunk_{c.chunk_index}"
                 self.state.save_chunks(job.id, job.chunks)
+
+            semaphore = asyncio.Semaphore(max(1, job.effective_chunks))
+            self._semaphores[job.id] = semaphore
 
             job.status = DownloadStatus.DOWNLOADING
             self.state.upsert_job(job)
 
-            timeout = aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=30)
+            timeout = aiohttp.ClientTimeout(
+                total=None,
+                sock_connect=job.connection_timeout_seconds,
+                sock_read=max(job.connection_timeout_seconds, 20),
+            )
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 pending = [c for c in job.chunks if c.status != ChunkStatus.COMPLETED]
                 workers = [
-                    asyncio.create_task(self._download_chunk(session, job, chunk, part_path, controller))
+                    asyncio.create_task(
+                        self._download_chunk_guarded(semaphore, session, job, chunk, part_path, controller, tracker)
+                    )
                     for chunk in pending
                 ]
-                job.active_connections = len(workers)
                 await asyncio.gather(*workers)
 
             if job.id in self._cancel_flags:
                 return
 
-            # Ensure all chunks completed before reconstruction / rename
-            if any(c.status != ChunkStatus.COMPLETED for c in job.chunks):
-                raise RuntimeError("Incomplete chunks detected; refusing to merge partial file")
-
             job.status = DownloadStatus.VERIFYING
             job.active_connections = 0
+            tracker.mark_verifying_start()
             self.state.upsert_job(job)
+            self._emit(job)
 
-            sha256 = await compute_sha256_async(part_path)
-            job.actual_sha256 = sha256
-            if job.expected_sha256 and job.expected_sha256.lower() != sha256.lower():
-                raise ValueError(f"SHA-256 mismatch: expected {job.expected_sha256}, got {sha256}")
+            report = await asyncio.to_thread(
+                verify_and_finalize_file,
+                part_path,
+                target_path,
+                job.chunks,
+                job.total_bytes,
+                job.expected_sha256,
+                job.supports_ranges,
+            )
+            job.verification_duration_seconds = tracker.mark_verifying_end()
+            job.verification_status = report.verification_status
+            job.actual_sha256 = report.actual_sha256
 
-            part_path.replace(target_path)
+            if not report.ok:
+                raise RuntimeError(report.message)
+
             job.status = DownloadStatus.COMPLETED
+            job.health_status = "healthy"
             job.speed_bps = 0.0
             self.state.upsert_job(job)
-            if self.on_progress:
-                self.on_progress(job)
+            self._emit(job)
 
         except asyncio.CancelledError:
             return
         except Exception as exc:
             job.status = DownloadStatus.FAILED
+            job.health_status = "degraded"
             job.active_connections = 0
             job.speed_bps = 0.0
             job.error_message = str(exc)
             self.state.upsert_job(job)
-            if self.on_progress:
-                self.on_progress(job)
+            self._emit(job, [str(exc)])
+
+    async def _download_chunk_guarded(
+        self,
+        semaphore: asyncio.Semaphore,
+        session: "aiohttp.ClientSession",
+        job: DownloadJob,
+        chunk: ChunkRecord,
+        part_path: Path,
+        controller: AdaptiveConnectionController,
+        tracker: SpeedTelemetryTracker,
+    ) -> None:
+        chunk_lock = self._chunk_locks.setdefault((job.id, chunk.chunk_index), asyncio.Lock())
+        async with chunk_lock:
+            async with semaphore:
+                job.active_connections += 1
+                try:
+                    await self._download_chunk(session, job, chunk, part_path, controller, tracker)
+                finally:
+                    job.active_connections = max(0, job.active_connections - 1)
 
     async def _download_chunk(
         self,
@@ -261,14 +453,31 @@ class TurboFetchEngine:
         chunk: ChunkRecord,
         part_path: Path,
         controller: AdaptiveConnectionController,
+        tracker: SpeedTelemetryTracker,
     ) -> None:
         pause_event = self._pause_events[job.id]
-        max_retries = 5
+        max_attempts = max(1, job.max_retries + 1)
+        chunk.connection_id = f"conn-{chunk.chunk_index + 1:02d}"
 
-        for attempt in range(max_retries):
+        for attempt in range(max_attempts):
             await pause_event.wait()
             if job.id in self._cancel_flags:
+                chunk.status = ChunkStatus.CANCELLED
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
                 return
+
+            if job.supports_ranges and chunk.downloaded_bytes >= chunk.total_bytes and chunk.total_bytes > 0:
+                chunk.status = ChunkStatus.COMPLETED
+                chunk.current_speed_bps = 0.0
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
+                return
+
+            chunk.status = ChunkStatus.CONNECTING
+            chunk.last_activity_at = time.time()
+            self.state.record_chunk_progress(job.id, chunk)
+            self._emit_chunk(job.id, chunk)
 
             headers: dict[str, str] = {}
             if job.supports_ranges and job.total_bytes:
@@ -276,10 +485,17 @@ class TurboFetchEngine:
 
             try:
                 async with session.get(job.url, headers=headers) as resp:
+                    chunk.http_status = resp.status
+                    job.http_status = resp.status
+
                     if resp.status in (429, 503):
+                        job.health_status = "throttled"
+                        chunk.status = ChunkStatus.RETRYING
+                        chunk.retry_count += 1
+                        chunk.last_error = f"HTTP {resp.status} rate limit"
                         retry_after_raw = resp.headers.get("Retry-After")
                         retry_after = float(retry_after_raw) if retry_after_raw and retry_after_raw.isdigit() else None
-                        _, delay = controller.evaluate_telemetry(
+                        recommended, delay = controller.evaluate_telemetry(
                             TelemetrySample(
                                 timestamp=asyncio.get_running_loop().time(),
                                 total_throughput_bps=job.speed_bps,
@@ -292,6 +508,12 @@ class TurboFetchEngine:
                             job.supports_ranges,
                             job.total_bytes,
                         )
+                        job.effective_chunks = recommended
+                        if controller.last_constraint_notice:
+                            job.constraint_notice = controller.last_constraint_notice
+                        self.state.record_chunk_progress(job.id, chunk)
+                        self._emit_chunk(job.id, chunk)
+                        self.state.upsert_job(job)
                         await asyncio.sleep(delay)
                         continue
 
@@ -308,13 +530,24 @@ class TurboFetchEngine:
                     elif resp.status not in (200, 206):
                         raise RuntimeError(f"HTTP error {resp.status}")
 
-                    chunk.status = ChunkStatus.ACTIVE
+                    chunk.status = ChunkStatus.DOWNLOADING
+                    job.health_status = "healthy" if job.supports_ranges else "single_stream"
                     write_offset = chunk.remaining_start_byte
+                    window_start = time.monotonic()
+                    window_bytes = 0
 
                     async for block in resp.content.iter_chunked(65536):
                         await pause_event.wait()
                         if job.id in self._cancel_flags:
+                            chunk.status = ChunkStatus.CANCELLED
+                            self.state.record_chunk_progress(job.id, chunk)
+                            self._emit_chunk(job.id, chunk)
                             return
+
+                        if job.speed_limit_bps and job.speed_limit_bps > 0:
+                            per_worker_bps = max(8192, job.speed_limit_bps // max(1, job.active_connections))
+                            await asyncio.sleep(len(block) / per_worker_bps)
+
                         async with self._file_lock:
                             with part_path.open("r+b" if part_path.exists() else "wb") as fh:
                                 fh.seek(write_offset)
@@ -322,16 +555,51 @@ class TurboFetchEngine:
                         write_offset += len(block)
                         chunk.downloaded_bytes += len(block)
                         job.downloaded_bytes += len(block)
+                        tracker.record_bytes(len(block))
+
+                        window_bytes += len(block)
+                        now_mono = time.monotonic()
+                        if now_mono - window_start >= 0.25:
+                            chunk.current_speed_bps = window_bytes / (now_mono - window_start)
+                            chunk.last_activity_at = time.time()
+                            window_start = now_mono
+                            window_bytes = 0
+                            self.state.record_chunk_progress(job.id, chunk)
+                            self._emit_chunk(job.id, chunk)
+                            self._emit(job)
+
+                    # Verify exact byte count for ranged chunks before marking COMPLETED
+                    if job.supports_ranges and chunk.downloaded_bytes != chunk.total_bytes:
+                        raise RuntimeError(
+                            f"Chunk {chunk.chunk_index} ended prematurely ({chunk.downloaded_bytes}/{chunk.total_bytes} bytes)"
+                        )
 
                     chunk.status = ChunkStatus.COMPLETED
-                    self.state.record_chunk_progress(job.id, chunk.chunk_index, chunk.downloaded_bytes, ChunkStatus.COMPLETED)
-                    if self.on_progress:
-                        self.on_progress(job)
+                    chunk.current_speed_bps = 0.0
+                    chunk.last_error = None
+                    chunk.last_activity_at = time.time()
+                    self.state.record_chunk_progress(job.id, chunk)
+                    self._emit_chunk(job.id, chunk)
+                    self._emit(job)
                     return
 
-            except Exception:
+            except Exception as exc:
+                chunk.retry_count += 1
+                chunk.last_error = str(exc)
+                chunk.current_speed_bps = 0.0
+                chunk.last_activity_at = time.time()
                 job.retry_count += 1
-                self.state.record_chunk_progress(job.id, chunk.chunk_index, chunk.downloaded_bytes, ChunkStatus.PENDING)
-                if attempt == max_retries - 1:
+
+                if attempt >= max_attempts - 1:
+                    chunk.status = ChunkStatus.FAILED
+                    self.state.record_chunk_progress(job.id, chunk)
+                    self._emit_chunk(job.id, chunk)
+                    self._emit(job, [str(exc)])
                     raise
-                await asyncio.sleep(min(2.0 ** attempt, 16.0))
+
+                chunk.status = ChunkStatus.RETRYING
+                job.health_status = "retrying"
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
+                self._emit(job, [str(exc)])
+                await asyncio.sleep(min(0.5 * (2 ** attempt), 16.0))

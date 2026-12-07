@@ -10,6 +10,16 @@ class DownloadProfile(str, Enum):
     BALANCED = "balanced"
 
 
+class ChunkMode(str, Enum):
+    AUTOMATIC = "automatic"
+    MANUAL = "manual"
+
+
+class ChunkSizeMode(str, Enum):
+    AUTOMATIC = "automatic"
+    MANUAL = "manual"
+
+
 class DownloadStatus(str, Enum):
     QUEUED = "queued"
     PROBING = "probing"
@@ -22,10 +32,14 @@ class DownloadStatus(str, Enum):
 
 
 class ChunkStatus(str, Enum):
-    PENDING = "pending"
-    ACTIVE = "active"
-    COMPLETED = "completed"
-    INVALIDATED = "invalidated"
+    PENDING = "PENDING"
+    CONNECTING = "CONNECTING"
+    DOWNLOADING = "DOWNLOADING"
+    RETRYING = "RETRYING"
+    PAUSED = "PAUSED"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
 
 
 @dataclass(frozen=True)
@@ -43,7 +57,6 @@ class ResourceFingerprint:
             return self.etag.strip() == other.etag.strip()
         if self.last_modified and other.last_modified:
             return self.last_modified.strip() == other.last_modified.strip()
-        # If neither validator exists, do not blindly merge partial chunks when size is unknown
         if self.content_length is None or other.content_length is None:
             return False
         return True
@@ -56,8 +69,36 @@ class ServerCapabilities:
     fingerprint: ResourceFingerprint
     content_type: str = "application/octet-stream"
     suggested_filename: Optional[str] = None
+    http_status: Optional[int] = None
     is_hls: bool = False
     is_dash: bool = False
+
+
+@dataclass(frozen=True)
+class ChunkAllocationPlan:
+    effective_connections: int
+    requested_connections: int
+    chunk_size_bytes: int
+    clamped: bool = False
+    constraint_notice: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ChunkEvent:
+    download_id: str
+    chunk_id: str
+    chunk_index: int
+    byte_start: int
+    byte_end: int
+    chunk_size: int
+    downloaded_bytes: int
+    progress: float
+    speed: float
+    status: str
+    retry_count: int
+    connection_id: Optional[str]
+    timestamp: float
+    error: Optional[str] = None
 
 
 @dataclass
@@ -67,6 +108,13 @@ class ChunkRecord:
     end_byte: int
     downloaded_bytes: int = 0
     status: ChunkStatus = ChunkStatus.PENDING
+    chunk_id: str = ""
+    connection_id: Optional[str] = None
+    http_status: Optional[int] = None
+    retry_count: int = 0
+    current_speed_bps: float = 0.0
+    last_activity_at: Optional[float] = None
+    last_error: Optional[str] = None
 
     @property
     def total_bytes(self) -> int:
@@ -75,6 +123,13 @@ class ChunkRecord:
     @property
     def remaining_start_byte(self) -> int:
         return self.start_byte + self.downloaded_bytes
+
+    @property
+    def progress_percent(self) -> float:
+        total = self.total_bytes
+        if total <= 0:
+            return 100.0 if self.status == ChunkStatus.COMPLETED else 0.0
+        return min(100.0, (self.downloaded_bytes / total) * 100.0)
 
 
 @dataclass
@@ -85,10 +140,27 @@ class DownloadJob:
     destination_dir: str
     profile: DownloadProfile = DownloadProfile.MAX_SPEED
     status: DownloadStatus = DownloadStatus.QUEUED
+    chunk_mode: ChunkMode = ChunkMode.AUTOMATIC
+    requested_chunks: int = 8
+    effective_chunks: int = 8
+    chunk_size_mode: ChunkSizeMode = ChunkSizeMode.AUTOMATIC
+    manual_chunk_size_kb: int = 1024
+    max_retries: int = 5
+    connection_timeout_seconds: int = 15
+    auto_adjust_connections: bool = True
+    constraint_notice: Optional[str] = None
     total_bytes: Optional[int] = None
     downloaded_bytes: int = 0
     active_connections: int = 0
     speed_bps: float = 0.0
+    average_speed_bps: float = 0.0
+    peak_speed_bps: float = 0.0
+    active_elapsed_seconds: float = 0.0
+    wall_clock_seconds: float = 0.0
+    verification_duration_seconds: float = 0.0
+    http_status: Optional[int] = None
+    health_status: str = "healthy"
+    verification_status: str = "pending"
     speed_limit_bps: Optional[int] = None
     expected_sha256: Optional[str] = None
     actual_sha256: Optional[str] = None

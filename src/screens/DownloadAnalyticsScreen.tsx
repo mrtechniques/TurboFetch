@@ -14,6 +14,14 @@ export function DownloadAnalyticsScreen({ analytics }: DownloadAnalyticsScreenPr
     failed_jobs: 0,
     total_downloaded_bytes: 0,
     aggregate_speed_bps: 0,
+    highest_peak_speed_bps: 0,
+  };
+
+  const historical = analytics?.historicalStats || {
+    recorded_runs: 0,
+    mean_avg_speed_bps: 0,
+    all_time_peak_bps: 0,
+    total_retries: 0,
   };
 
   const successRate =
@@ -38,11 +46,13 @@ export function DownloadAnalyticsScreen({ analytics }: DownloadAnalyticsScreenPr
         </div>
 
         <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Live Throughput</div>
+          <div className="text-xs text-slate-400">Live / Peak Throughput</div>
           <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-cyan-300">
             {formatSpeed(totals.aggregate_speed_bps)}
           </div>
-          <div className="mt-1 text-xs text-slate-400">{totals.active_jobs} active streams</div>
+          <div className="mt-1 text-xs font-mono text-slate-400">
+            Peak {formatSpeed(Math.max(totals.highest_peak_speed_bps, historical.all_time_peak_bps))} · {totals.active_jobs} active
+          </div>
         </div>
 
         <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-4">
@@ -51,16 +61,18 @@ export function DownloadAnalyticsScreen({ analytics }: DownloadAnalyticsScreenPr
             {successRate}%
           </div>
           <div className="mt-1 text-xs text-slate-400">
-            {totals.completed_jobs} completed · {totals.failed_jobs} failed
+            {totals.completed_jobs} completed · {totals.failed_jobs} failed · {historical.total_retries} retries
           </div>
         </div>
 
         <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-4">
-          <div className="text-xs text-slate-400">Total Tracked Jobs</div>
+          <div className="text-xs text-slate-400">Historical Mean Speed</div>
           <div className="mt-2 font-mono tabular-nums text-2xl font-semibold text-slate-100">
-            {totals.total_jobs}
+            {formatSpeed(historical.mean_avg_speed_bps)}
           </div>
-          <div className="mt-1 text-xs text-slate-400">{totals.queued_jobs} queued</div>
+          <div className="mt-1 text-xs text-slate-400">
+            {historical.recorded_runs} logged runs · {totals.queued_jobs} queued
+          </div>
         </div>
       </div>
 

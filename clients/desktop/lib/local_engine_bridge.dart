@@ -2,6 +2,45 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
 
+/// Structured telemetry contract matching Python `DownloadMetricsEvent` and Android Kotlin service.
+class DownloadMetricsEvent {
+  DownloadMetricsEvent({
+    required this.downloadId,
+    required this.timestamp,
+    required this.downloadedBytes,
+    this.totalBytes,
+    required this.instantaneousSpeedBps,
+    required this.smoothedSpeedBps,
+    required this.averageSpeedBps,
+    required this.peakSpeedBps,
+    this.etaSeconds,
+    required this.activeElapsedSeconds,
+    required this.wallClockSeconds,
+    required this.activeConnections,
+    required this.configuredChunks,
+    required this.status,
+    required this.healthStatus,
+    this.errors = const [],
+  });
+
+  final String downloadId;
+  final double timestamp;
+  final int downloadedBytes;
+  final int? totalBytes;
+  final double instantaneousSpeedBps;
+  final double smoothedSpeedBps;
+  final double averageSpeedBps;
+  final double peakSpeedBps;
+  final double? etaSeconds;
+  final double activeElapsedSeconds;
+  final double wallClockSeconds;
+  final int activeConnections;
+  final int configuredChunks;
+  final String status;
+  final String healthStatus;
+  final List<String> errors;
+}
+
 /// Local IPC client connecting Flutter Windows Desktop to the local Python
 /// `turbofetch_core.ipc_server` process over loopback 127.0.0.1:47820.
 class LocalPythonEngineBridge {
@@ -19,7 +58,6 @@ class LocalPythonEngineBridge {
       final res = await http.get(Uri.parse('$baseUrl/health')).timeout(const Duration(seconds: 2));
       if (res.statusCode == 200) return;
     } catch (_) {
-      // Spawn local Python engine as an isolated child process on Windows
       _engineProcess = await Process.start(
         pythonExecutable,
         ['-m', 'turbofetch_core.ipc_server'],
@@ -34,6 +72,14 @@ class LocalPythonEngineBridge {
     required String filename,
     required String destinationDir,
     required String profile,
+    String chunkMode = 'automatic',
+    int requestedChunks = 8,
+    String chunkSizeMode = 'automatic',
+    int manualChunkSizeKb = 1024,
+    int maxRetries = 5,
+    int connectionTimeoutSeconds = 15,
+    int speedLimitKbps = 0,
+    bool autoAdjustConnections = true,
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/jobs'),
@@ -46,9 +92,51 @@ class LocalPythonEngineBridge {
         'filename': filename,
         'destination_dir': destinationDir,
         'profile': profile,
+        'chunk_mode': chunkMode,
+        'requested_chunks': requestedChunks,
+        'chunk_size_mode': chunkSizeMode,
+        'manual_chunk_size_kb': manualChunkSizeKb,
+        'max_retries': maxRetries,
+        'connection_timeout_seconds': connectionTimeoutSeconds,
+        'speed_limit_kbps': speedLimitKbps,
+        'auto_adjust_connections': autoAdjustConnections,
       }),
     );
     return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> updateActiveConfig(
+    String jobId, {
+    String? chunkMode,
+    int? requestedChunks,
+    int? speedLimitKbps,
+    int? maxRetries,
+    int? connectionTimeoutSeconds,
+    bool? autoAdjustConnections,
+  }) async {
+    final response = await http.patch(
+      Uri.parse('$baseUrl/jobs/$jobId/config'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $ipcToken',
+      },
+      body: jsonEncode({
+        if (chunkMode != null) 'chunk_mode': chunkMode,
+        if (requestedChunks != null) 'requested_chunks': requestedChunks,
+        if (speedLimitKbps != null) 'speed_limit_kbps': speedLimitKbps,
+        if (maxRetries != null) 'max_retries': maxRetries,
+        if (connectionTimeoutSeconds != null) 'connection_timeout_seconds': connectionTimeoutSeconds,
+        if (autoAdjustConnections != null) 'auto_adjust_connections': autoAdjustConnections,
+      }),
+    );
+    return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<void> retryFailedChunks(String jobId) async {
+    await http.post(
+      Uri.parse('$baseUrl/jobs/$jobId/retry-chunks'),
+      headers: {'Authorization': 'Bearer $ipcToken'},
+    );
   }
 
   void dispose() {

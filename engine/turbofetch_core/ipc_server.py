@@ -12,7 +12,7 @@ from typing import Any
 
 from .downloader import TurboFetchEngine, sanitize_filename
 from .local_state import LocalStateStore
-from .models import DownloadJob, DownloadProfile, DownloadStatus
+from .models import ChunkMode, ChunkSizeMode, DownloadJob, DownloadProfile, DownloadStatus
 
 
 class LocalIPCServer:
@@ -81,6 +81,15 @@ class LocalIPCServer:
                 filename = sanitize_filename(str(payload.get("filename") or "download.bin"))
                 dest = str(payload.get("destination_dir") or str(Path.home() / "Downloads" / "TurboFetch"))
                 profile = DownloadProfile(payload.get("profile", DownloadProfile.MAX_SPEED.value))
+                chunk_mode = ChunkMode(payload.get("chunk_mode", ChunkMode.AUTOMATIC.value))
+                requested_chunks = max(1, min(64, int(payload.get("requested_chunks", 8))))
+                chunk_size_mode = ChunkSizeMode(payload.get("chunk_size_mode", ChunkSizeMode.AUTOMATIC.value))
+                manual_chunk_size_kb = max(64, int(payload.get("manual_chunk_size_kb", 1024)))
+                max_retries = max(0, min(20, int(payload.get("max_retries", 5))))
+                timeout_sec = max(5, min(120, int(payload.get("connection_timeout_seconds", 15))))
+                auto_adjust = bool(payload.get("auto_adjust_connections", True))
+                speed_limit_kbps = max(0, int(payload.get("speed_limit_kbps", 0)))
+
                 job = DownloadJob(
                     id=str(uuid.uuid4()),
                     url=url,
@@ -88,10 +97,39 @@ class LocalIPCServer:
                     destination_dir=dest,
                     profile=profile,
                     status=DownloadStatus.QUEUED,
+                    chunk_mode=chunk_mode,
+                    requested_chunks=requested_chunks,
+                    effective_chunks=requested_chunks,
+                    chunk_size_mode=chunk_size_mode,
+                    manual_chunk_size_kb=manual_chunk_size_kb,
+                    max_retries=max_retries,
+                    connection_timeout_seconds=timeout_sec,
+                    auto_adjust_connections=auto_adjust,
+                    speed_limit_bps=(speed_limit_kbps * 1024) if speed_limit_kbps > 0 else None,
                 )
                 self.engine.start_job(job)
                 await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)})
                 return
+
+            if path.startswith("/jobs/") and method == "PATCH":
+                segments = [s for s in path.split("/") if s]
+                if len(segments) == 3 and segments[2] == "config":
+                    job_id = segments[1]
+                    payload = json.loads(body_raw.decode("utf-8") or "{}")
+                    updated = self.engine.update_job_config(
+                        job_id,
+                        chunk_mode=ChunkMode(payload["chunk_mode"]) if "chunk_mode" in payload else None,
+                        requested_chunks=int(payload["requested_chunks"]) if "requested_chunks" in payload else None,
+                        speed_limit_bps=(int(payload["speed_limit_kbps"]) * 1024) if "speed_limit_kbps" in payload else None,
+                        max_retries=int(payload["max_retries"]) if "max_retries" in payload else None,
+                        connection_timeout_seconds=int(payload["connection_timeout_seconds"]) if "connection_timeout_seconds" in payload else None,
+                        auto_adjust_connections=bool(payload["auto_adjust_connections"]) if "auto_adjust_connections" in payload else None,
+                    )
+                    if not updated:
+                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                        return
+                    await self._send_json(writer, HTTPStatus.OK, {"job": asdict(updated)})
+                    return
 
             if path.startswith("/jobs/") and method == "POST":
                 segments = [s for s in path.split("/") if s]
@@ -103,6 +141,10 @@ class LocalIPCServer:
                         self.engine.resume_job(job_id)
                     elif action == "cancel":
                         self.engine.cancel_job(job_id)
+                    elif action == "restart":
+                        self.engine.restart_job(job_id)
+                    elif action == "retry-chunks":
+                        self.engine.retry_failed_chunks(job_id)
                     else:
                         await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Unknown action"})
                         return
@@ -121,7 +163,7 @@ class LocalIPCServer:
             "Content-Type: application/json",
             f"Content-Length: {len(body)}",
             "Access-Control-Allow-Origin: http://localhost:3000",
-            "Access-Control-Allow-Methods: GET, POST, OPTIONS",
+            "Access-Control-Allow-Methods: GET, POST, PATCH, OPTIONS",
             "Access-Control-Allow-Headers: Content-Type, Authorization",
             "Connection: close",
             "",

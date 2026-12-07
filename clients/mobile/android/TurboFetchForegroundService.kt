@@ -9,8 +9,47 @@ import android.os.Build
 import android.os.IBinder
 
 /**
- * Android Foreground Service managing native background parallel Range downloads
- * and battery-aware lifecycle recovery. Invoked via Flutter MethodChannel.
+ * Structured telemetry event mirroring Python `DownloadMetricsEvent` and `ChunkEvent`.
+ */
+data class DownloadMetricsPayload(
+    val downloadId: String,
+    val timestampMs: Long,
+    val downloadedBytes: Long,
+    val totalBytes: Long?,
+    val instantaneousSpeedBps: Double,
+    val smoothedSpeedBps: Double,
+    val averageSpeedBps: Double,
+    val peakSpeedBps: Double,
+    val etaSeconds: Double?,
+    val activeElapsedSeconds: Double,
+    val wallClockSeconds: Double,
+    val activeConnections: Int,
+    val configuredChunks: Int,
+    val status: String,
+    val healthStatus: String,
+    val errors: List<String> = emptyList()
+)
+
+data class ChunkEventPayload(
+    val downloadId: String,
+    val chunkId: String,
+    val chunkIndex: Int,
+    val byteStart: Long,
+    val byteEnd: Long,
+    val chunkSize: Long,
+    val downloadedBytes: Long,
+    val progress: Double,
+    val speedBps: Double,
+    val status: String, // PENDING | CONNECTING | DOWNLOADING | RETRYING | PAUSED | COMPLETED | FAILED | CANCELLED
+    val retryCount: Int,
+    val connectionId: String?,
+    val timestampMs: Long,
+    val error: String? = null
+)
+
+/**
+ * Android Foreground Service managing native background parallel Range downloads,
+ * chunk telemetry publication, and battery-aware lifecycle recovery.
  */
 class TurboFetchForegroundService : Service() {
     companion object {
@@ -18,6 +57,7 @@ class TurboFetchForegroundService : Service() {
         const val ACTION_START = "com.turbofetch.ACTION_START"
         const val ACTION_PAUSE = "com.turbofetch.ACTION_PAUSE"
         const val ACTION_RESUME = "com.turbofetch.ACTION_RESUME"
+        const val ACTION_RETRY_CHUNKS = "com.turbofetch.ACTION_RETRY_CHUNKS"
     }
 
     override fun onCreate() {

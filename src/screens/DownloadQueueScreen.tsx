@@ -25,7 +25,7 @@ export function DownloadQueueScreen({
   const queued = jobs.filter((j) => j.status === 'queued' || j.status === 'paused');
 
   const handleTriggerBrowser = (job: DownloadJob) => {
-    void executeBrowserSingleStreamTransfer(job.id, job.url, job.filename);
+    void executeBrowserSingleStreamTransfer(job.id, job.url, job.filename, job.expected_sha256);
     onNavigate('active-downloads');
   };
 

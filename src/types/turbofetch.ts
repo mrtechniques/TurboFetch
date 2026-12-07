@@ -1,4 +1,16 @@
 export type DownloadProfileId = 'max_speed' | 'balanced';
+export type ChunkMode = 'automatic' | 'manual';
+export type ChunkSizeMode = 'automatic' | 'manual';
+
+export type ChunkStatus =
+  | 'PENDING'
+  | 'CONNECTING'
+  | 'DOWNLOADING'
+  | 'RETRYING'
+  | 'PAUSED'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED';
 
 export type DownloadStatus =
   | 'queued'
@@ -29,6 +41,53 @@ export type ScreenId =
   | 'application-settings'
   | 'about';
 
+export interface DownloadConfigValues {
+  profile: DownloadProfileId;
+  chunk_mode: ChunkMode;
+  requested_chunks: number;
+  chunk_size_mode: ChunkSizeMode;
+  manual_chunk_size_kb: number;
+  max_concurrent_downloads: number;
+  max_retries: number;
+  connection_timeout_seconds: number;
+  speed_limit_kbps: number;
+  auto_adjust_connections: boolean;
+}
+
+export interface ChunkRecord {
+  job_id: string;
+  chunk_index: number;
+  chunk_id: string;
+  start_byte: number;
+  end_byte: number;
+  downloaded_bytes: number;
+  status: ChunkStatus;
+  connection_id: string | null;
+  http_status: number | null;
+  retry_count: number;
+  speed_bps: number;
+  last_error: string | null;
+  updated_at: string;
+}
+
+export interface DownloadEventRecord {
+  id: string;
+  job_id: string;
+  event_type: string;
+  http_status: number | null;
+  message: string;
+  created_at: string;
+}
+
+export interface SpeedSampleRecord {
+  id: number;
+  job_id: string;
+  speed_bps: number;
+  downloaded_bytes: number;
+  active_connections: number;
+  recorded_at: string;
+}
+
 export interface DownloadJob {
   id: string;
   url: string;
@@ -36,9 +95,29 @@ export interface DownloadJob {
   destination_dir: string;
   profile: DownloadProfileId;
   status: DownloadStatus;
+  chunk_mode: ChunkMode;
+  requested_chunks: number;
+  effective_chunks: number;
+  chunk_size_mode: ChunkSizeMode;
+  manual_chunk_size_kb: number;
+  max_retries: number;
+  connection_timeout_seconds: number;
+  speed_limit_kbps: number;
+  auto_adjust_connections: number;
+  constraint_notice: string | null;
   total_bytes: number | null;
   downloaded_bytes: number;
   speed_bps: number;
+  average_speed_bps: number;
+  peak_speed_bps: number;
+  active_elapsed_seconds: number;
+  wall_clock_seconds: number;
+  verification_duration_seconds: number;
+  http_status: number | null;
+  health_status: string;
+  verification_status: string;
+  retry_count: number;
+  failure_count: number;
   active_connections: number;
   supports_ranges: number;
   etag: string | null;
@@ -52,6 +131,7 @@ export interface DownloadJob {
   device_id: string | null;
   execution_target: ExecutionTarget;
   error_message: string | null;
+  started_at: string | null;
   created_at: string;
   updated_at: string;
   completed_at: string | null;
@@ -74,6 +154,12 @@ export interface AppSettings {
   central_server_url: string;
   detect_duplicates: number;
   ffmpeg_enabled: number;
+  chunk_mode: ChunkMode;
+  manual_chunk_count: number;
+  chunk_size_mode: ChunkSizeMode;
+  manual_chunk_size_kb: number;
+  connection_timeout_seconds: number;
+  auto_adjust_connections: number;
   updated_at: string;
 }
 
@@ -93,13 +179,23 @@ export interface HistoryRecord {
   job_id: string;
   filename: string;
   url: string;
+  destination_dir: string;
   profile: DownloadProfileId;
   final_status: string;
   total_bytes: number | null;
   avg_speed_bps: number;
+  peak_speed_bps: number;
   duration_seconds: number;
+  wall_clock_seconds: number;
+  configured_connections: number;
+  actual_connections: number;
+  chunk_mode: ChunkMode;
+  retry_count: number;
+  failure_count: number;
+  verification_status: string;
   sha256: string | null;
   device_name: string;
+  started_at: string | null;
   recorded_at: string;
 }
 
@@ -112,6 +208,13 @@ export interface AnalyticsSummary {
     failed_jobs: number;
     total_downloaded_bytes: number;
     aggregate_speed_bps: number;
+    highest_peak_speed_bps: number;
+  };
+  historicalStats?: {
+    recorded_runs: number;
+    mean_avg_speed_bps: number;
+    all_time_peak_bps: number;
+    total_retries: number;
   };
   byProfile: Array<{ profile: DownloadProfileId; count: number; bytes: number }>;
   byProtocol: Array<{ protocol: string; count: number; bytes: number }>;
@@ -138,7 +241,7 @@ export function formatSpeed(bps: number | null | undefined): string {
 }
 
 export function formatEta(totalBytes: number | null, downloadedBytes: number, speedBps: number): string {
-  if (!totalBytes || totalBytes <= 0 || speedBps <= 0) return '—';
+  if (!totalBytes || totalBytes <= 0 || speedBps <= 0) return 'Unknown';
   const remaining = Math.max(0, totalBytes - downloadedBytes);
   const seconds = Math.ceil(remaining / speedBps);
   if (seconds < 60) return `${seconds}s`;
@@ -151,9 +254,10 @@ export function formatEta(totalBytes: number | null, downloadedBytes: number, sp
 
 export function formatDuration(seconds: number): string {
   if (!seconds || seconds <= 0) return '0s';
-  if (seconds < 60) return `${seconds}s`;
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const whole = Math.round(seconds);
+  if (whole < 60) return `${whole}s`;
+  const mins = Math.floor(whole / 60);
+  const secs = whole % 60;
   return mins < 60 ? `${mins}m ${secs}s` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
 }
 
@@ -166,5 +270,6 @@ export function formatTimestamp(iso: string | null | undefined): string {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    second: '2-digit',
   });
 }

@@ -10,6 +10,13 @@ export const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
+function ensureColumn(table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function initDatabase(): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
@@ -29,6 +36,12 @@ export function initDatabase(): void {
       central_server_url TEXT NOT NULL DEFAULT 'https://api.instabox.sh',
       detect_duplicates INTEGER NOT NULL DEFAULT 1,
       ffmpeg_enabled INTEGER NOT NULL DEFAULT 1,
+      chunk_mode TEXT NOT NULL DEFAULT 'automatic',
+      manual_chunk_count INTEGER NOT NULL DEFAULT 8,
+      chunk_size_mode TEXT NOT NULL DEFAULT 'automatic',
+      manual_chunk_size_kb INTEGER NOT NULL DEFAULT 1024,
+      connection_timeout_seconds INTEGER NOT NULL DEFAULT 15,
+      auto_adjust_connections INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     );
 
@@ -53,9 +66,29 @@ export function initDatabase(): void {
       status TEXT NOT NULL CHECK (status IN (
         'queued', 'probing', 'downloading', 'paused', 'verifying', 'completed', 'failed', 'cancelled'
       )),
+      chunk_mode TEXT NOT NULL DEFAULT 'automatic',
+      requested_chunks INTEGER NOT NULL DEFAULT 8,
+      effective_chunks INTEGER NOT NULL DEFAULT 8,
+      chunk_size_mode TEXT NOT NULL DEFAULT 'automatic',
+      manual_chunk_size_kb INTEGER NOT NULL DEFAULT 1024,
+      max_retries INTEGER NOT NULL DEFAULT 5,
+      connection_timeout_seconds INTEGER NOT NULL DEFAULT 15,
+      speed_limit_kbps INTEGER NOT NULL DEFAULT 0,
+      auto_adjust_connections INTEGER NOT NULL DEFAULT 1,
+      constraint_notice TEXT,
       total_bytes INTEGER,
       downloaded_bytes INTEGER NOT NULL DEFAULT 0,
       speed_bps INTEGER NOT NULL DEFAULT 0,
+      average_speed_bps INTEGER NOT NULL DEFAULT 0,
+      peak_speed_bps INTEGER NOT NULL DEFAULT 0,
+      active_elapsed_seconds REAL NOT NULL DEFAULT 0,
+      wall_clock_seconds REAL NOT NULL DEFAULT 0,
+      verification_duration_seconds REAL NOT NULL DEFAULT 0,
+      http_status INTEGER,
+      health_status TEXT NOT NULL DEFAULT 'healthy',
+      verification_status TEXT NOT NULL DEFAULT 'pending',
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      failure_count INTEGER NOT NULL DEFAULT 0,
       active_connections INTEGER NOT NULL DEFAULT 0,
       supports_ranges INTEGER NOT NULL DEFAULT 0,
       etag TEXT,
@@ -69,10 +102,51 @@ export function initDatabase(): void {
       device_id TEXT,
       execution_target TEXT NOT NULL DEFAULT 'device_queue',
       error_message TEXT,
+      started_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
       completed_at TEXT,
       FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS download_chunks (
+      job_id TEXT NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      chunk_id TEXT NOT NULL DEFAULT '',
+      start_byte INTEGER NOT NULL,
+      end_byte INTEGER NOT NULL,
+      downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL CHECK (status IN (
+        'PENDING', 'CONNECTING', 'DOWNLOADING', 'RETRYING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'
+      )),
+      connection_id TEXT,
+      http_status INTEGER,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      speed_bps INTEGER NOT NULL DEFAULT 0,
+      last_error TEXT,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (job_id, chunk_index),
+      FOREIGN KEY (job_id) REFERENCES download_jobs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS download_events (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      http_status INTEGER,
+      message TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (job_id) REFERENCES download_jobs(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS download_speed_samples (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id TEXT NOT NULL,
+      speed_bps INTEGER NOT NULL,
+      downloaded_bytes INTEGER NOT NULL,
+      active_connections INTEGER NOT NULL,
+      recorded_at TEXT NOT NULL,
+      FOREIGN KEY (job_id) REFERENCES download_jobs(id) ON DELETE CASCADE
     );
 
     CREATE TABLE IF NOT EXISTS download_history (
@@ -80,27 +154,135 @@ export function initDatabase(): void {
       job_id TEXT NOT NULL,
       filename TEXT NOT NULL,
       url TEXT NOT NULL,
+      destination_dir TEXT NOT NULL DEFAULT '~/Downloads/TurboFetch',
       profile TEXT NOT NULL,
       final_status TEXT NOT NULL,
       total_bytes INTEGER,
       avg_speed_bps INTEGER NOT NULL DEFAULT 0,
+      peak_speed_bps INTEGER NOT NULL DEFAULT 0,
       duration_seconds INTEGER NOT NULL DEFAULT 0,
+      wall_clock_seconds INTEGER NOT NULL DEFAULT 0,
+      configured_connections INTEGER NOT NULL DEFAULT 8,
+      actual_connections INTEGER NOT NULL DEFAULT 1,
+      chunk_mode TEXT NOT NULL DEFAULT 'automatic',
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      failure_count INTEGER NOT NULL DEFAULT 0,
+      verification_status TEXT NOT NULL DEFAULT 'pending',
       sha256 TEXT,
       device_name TEXT NOT NULL,
+      started_at TEXT,
       recorded_at TEXT NOT NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_jobs_status ON download_jobs(status);
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON download_jobs(queue_position);
+    CREATE INDEX IF NOT EXISTS idx_chunks_job ON download_chunks(job_id, chunk_index);
+    CREATE INDEX IF NOT EXISTS idx_events_job ON download_events(job_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_samples_job ON download_speed_samples(job_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_history_recorded ON download_history(recorded_at DESC);
   `);
+
+  // Migrate legacy download_chunks CHECK constraint if an earlier schema exists
+  const chunksSchema = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'download_chunks'")
+    .get() as { sql?: string } | undefined;
+  if (chunksSchema?.sql && chunksSchema.sql.includes("'invalidated'")) {
+    db.exec(`
+      CREATE TABLE download_chunks_v2 (
+        job_id TEXT NOT NULL,
+        chunk_index INTEGER NOT NULL,
+        chunk_id TEXT NOT NULL DEFAULT '',
+        start_byte INTEGER NOT NULL,
+        end_byte INTEGER NOT NULL,
+        downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN (
+          'PENDING', 'CONNECTING', 'DOWNLOADING', 'RETRYING', 'PAUSED', 'COMPLETED', 'FAILED', 'CANCELLED'
+        )),
+        connection_id TEXT,
+        http_status INTEGER,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        speed_bps INTEGER NOT NULL DEFAULT 0,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (job_id, chunk_index),
+        FOREIGN KEY (job_id) REFERENCES download_jobs(id) ON DELETE CASCADE
+      );
+      INSERT INTO download_chunks_v2 (
+        job_id, chunk_index, chunk_id, start_byte, end_byte, downloaded_bytes, status, updated_at
+      )
+      SELECT
+        job_id,
+        chunk_index,
+        job_id || ':chunk_' || chunk_index,
+        start_byte,
+        end_byte,
+        downloaded_bytes,
+        CASE LOWER(status)
+          WHEN 'active' THEN 'DOWNLOADING'
+          WHEN 'completed' THEN 'COMPLETED'
+          WHEN 'invalidated' THEN 'FAILED'
+          ELSE 'PENDING'
+        END,
+        updated_at
+      FROM download_chunks;
+      DROP TABLE download_chunks;
+      ALTER TABLE download_chunks_v2 RENAME TO download_chunks;
+      CREATE INDEX IF NOT EXISTS idx_chunks_job ON download_chunks(job_id, chunk_index);
+    `);
+  }
+
+  // Safe idempotent column migrations for existing DBs
+  ensureColumn('app_settings', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
+  ensureColumn('app_settings', 'manual_chunk_count', 'INTEGER NOT NULL DEFAULT 8');
+  ensureColumn('app_settings', 'chunk_size_mode', "TEXT NOT NULL DEFAULT 'automatic'");
+  ensureColumn('app_settings', 'manual_chunk_size_kb', 'INTEGER NOT NULL DEFAULT 1024');
+  ensureColumn('app_settings', 'connection_timeout_seconds', 'INTEGER NOT NULL DEFAULT 15');
+  ensureColumn('app_settings', 'auto_adjust_connections', 'INTEGER NOT NULL DEFAULT 1');
+
+  ensureColumn('download_jobs', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
+  ensureColumn('download_jobs', 'requested_chunks', 'INTEGER NOT NULL DEFAULT 8');
+  ensureColumn('download_jobs', 'effective_chunks', 'INTEGER NOT NULL DEFAULT 8');
+  ensureColumn('download_jobs', 'chunk_size_mode', "TEXT NOT NULL DEFAULT 'automatic'");
+  ensureColumn('download_jobs', 'manual_chunk_size_kb', 'INTEGER NOT NULL DEFAULT 1024');
+  ensureColumn('download_jobs', 'max_retries', 'INTEGER NOT NULL DEFAULT 5');
+  ensureColumn('download_jobs', 'connection_timeout_seconds', 'INTEGER NOT NULL DEFAULT 15');
+  ensureColumn('download_jobs', 'speed_limit_kbps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'auto_adjust_connections', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('download_jobs', 'constraint_notice', 'TEXT');
+  ensureColumn('download_jobs', 'average_speed_bps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'peak_speed_bps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'active_elapsed_seconds', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'wall_clock_seconds', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'verification_duration_seconds', 'REAL NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'http_status', 'INTEGER');
+  ensureColumn('download_jobs', 'health_status', "TEXT NOT NULL DEFAULT 'healthy'");
+  ensureColumn('download_jobs', 'verification_status', "TEXT NOT NULL DEFAULT 'pending'");
+  ensureColumn('download_jobs', 'retry_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'failure_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'started_at', 'TEXT');
+
+  ensureColumn('download_chunks', 'chunk_id', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('download_chunks', 'connection_id', 'TEXT');
+  ensureColumn('download_chunks', 'http_status', 'INTEGER');
+  ensureColumn('download_chunks', 'retry_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_chunks', 'speed_bps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_chunks', 'last_error', 'TEXT');
+
+  ensureColumn('download_history', 'destination_dir', "TEXT NOT NULL DEFAULT '~/Downloads/TurboFetch'");
+  ensureColumn('download_history', 'peak_speed_bps', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_history', 'wall_clock_seconds', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_history', 'configured_connections', 'INTEGER NOT NULL DEFAULT 8');
+  ensureColumn('download_history', 'actual_connections', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('download_history', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
+  ensureColumn('download_history', 'retry_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_history', 'failure_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_history', 'verification_status', "TEXT NOT NULL DEFAULT 'pending'");
+  ensureColumn('download_history', 'started_at', 'TEXT');
 
   const now = new Date().toISOString();
   const settingsRow = db.prepare('SELECT id FROM app_settings WHERE id = 1').get();
   if (!settingsRow) {
-    db.prepare(`
-      INSERT INTO app_settings (id, updated_at) VALUES (1, ?)
-    `).run(now);
+    db.prepare('INSERT INTO app_settings (id, updated_at) VALUES (1, ?)').run(now);
   }
 
   const deviceCount = db.prepare('SELECT COUNT(*) as cnt FROM devices').get() as { cnt: number };

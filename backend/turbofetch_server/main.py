@@ -14,7 +14,7 @@ from .security import RateLimiter, extract_bearer_token, require_client_ip, vali
 
 app = FastAPI(
     title="TurboFetch Control Plane API",
-    version="1.0.0",
+    version="1.1.0",
     description="Central orchestration API for TurboFetch Desktop, Mobile, and Web. Never proxies download bytes.",
 )
 rate_limiter = RateLimiter(max_requests=120, window_seconds=60)
@@ -44,7 +44,24 @@ class CreateJobRequest(BaseModel):
     filename: str = Field(min_length=1, max_length=255)
     destination_dir: str = Field(min_length=1, max_length=512)
     profile: Literal["max_speed", "balanced"] = "max_speed"
+    chunk_mode: Literal["automatic", "manual"] = "automatic"
+    requested_chunks: int = Field(default=8, ge=1, le=64)
+    chunk_size_mode: Literal["automatic", "manual"] = "automatic"
+    manual_chunk_size_kb: int = Field(default=1024, ge=64, le=65536)
+    max_retries: int = Field(default=5, ge=0, le=20)
+    connection_timeout_seconds: int = Field(default=15, ge=5, le=120)
+    speed_limit_kbps: int = Field(default=0, ge=0)
+    auto_adjust_connections: bool = True
     device_id: Optional[str] = None
+
+
+class UpdateJobConfigRequest(BaseModel):
+    chunk_mode: Optional[Literal["automatic", "manual"]] = None
+    requested_chunks: Optional[int] = Field(default=None, ge=1, le=64)
+    speed_limit_kbps: Optional[int] = Field(default=None, ge=0)
+    max_retries: Optional[int] = Field(default=None, ge=0, le=20)
+    connection_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=120)
+    auto_adjust_connections: Optional[bool] = None
 
 
 class InspectUrlRequest(BaseModel):
@@ -55,6 +72,8 @@ class SyncStateRequest(BaseModel):
     status: Literal["queued", "downloading", "paused", "completed", "failed", "cancelled"]
     downloaded_bytes: int = Field(ge=0)
     total_bytes: Optional[int] = Field(default=None, ge=0)
+    effective_chunks: Optional[int] = Field(default=None, ge=1, le=64)
+    constraint_notice: Optional[str] = None
     sha256: Optional[str] = None
 
 
@@ -135,10 +154,6 @@ def inspect_url_policy(
     device: DeviceModel = Depends(authenticate_device),
     client_ip: str = Depends(require_client_ip),
 ) -> dict:
-    """
-    Validates URL syntax and SSRF safety without downloading file payloads.
-    Actual file fetching occurs directly on the user's device engine.
-    """
     rate_limiter.check(f"{device.id}:{client_ip}")
     validated_url = validate_public_http_url(payload.url)
     return {
@@ -163,12 +178,53 @@ async def create_job(
         filename=payload.filename,
         destination_dir=payload.destination_dir,
         profile=payload.profile,
+        chunk_mode=payload.chunk_mode,
+        requested_chunks=payload.requested_chunks,
+        effective_chunks=payload.requested_chunks,
+        chunk_size_mode=payload.chunk_size_mode,
+        manual_chunk_size_kb=payload.manual_chunk_size_kb,
+        max_retries=payload.max_retries,
+        connection_timeout_seconds=payload.connection_timeout_seconds,
+        speed_limit_kbps=payload.speed_limit_kbps,
+        auto_adjust_connections=payload.auto_adjust_connections,
         status="queued",
     )
     db.add(job)
     db.commit()
     await ws_manager.broadcast({"event": "job.created", "job_id": job.id, "profile": job.profile})
     return {"id": job.id, "status": job.status}
+
+
+@app.patch("/api/v1/jobs/{job_id}/config")
+async def update_job_config(
+    job_id: str,
+    payload: UpdateJobConfigRequest,
+    device: DeviceModel = Depends(authenticate_device),
+    db: Session = Depends(get_db),
+) -> dict:
+    job = db.query(DownloadJobModel).filter(DownloadJobModel.id == job_id, DownloadJobModel.user_id == device.user_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if payload.chunk_mode is not None:
+        job.chunk_mode = payload.chunk_mode
+    if payload.requested_chunks is not None:
+        job.requested_chunks = payload.requested_chunks
+    if payload.speed_limit_kbps is not None:
+        job.speed_limit_kbps = payload.speed_limit_kbps
+    if payload.max_retries is not None:
+        job.max_retries = payload.max_retries
+    if payload.connection_timeout_seconds is not None:
+        job.connection_timeout_seconds = payload.connection_timeout_seconds
+    if payload.auto_adjust_connections is not None:
+        job.auto_adjust_connections = payload.auto_adjust_connections
+
+    if job.status in ("downloading", "paused"):
+        job.constraint_notice = "Updated safely during active job; completed chunks and byte boundaries preserved."
+
+    db.commit()
+    await ws_manager.broadcast({"event": "job.updated", "job_id": job.id, "status": job.status})
+    return {"id": job.id, "constraint_notice": job.constraint_notice}
 
 
 @app.patch("/api/v1/jobs/{job_id}/sync")
@@ -185,6 +241,10 @@ async def sync_job_state(
     job.downloaded_bytes = payload.downloaded_bytes
     if payload.total_bytes is not None:
         job.total_bytes = payload.total_bytes
+    if payload.effective_chunks is not None:
+        job.effective_chunks = payload.effective_chunks
+    if payload.constraint_notice is not None:
+        job.constraint_notice = payload.constraint_notice
     if payload.sha256:
         job.sha256 = payload.sha256
     db.commit()

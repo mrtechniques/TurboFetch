@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { CheckCircle2, RefreshCw } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { checkLocalPythonEngine, type LocalEngineHealth } from '../services/localEngineClient';
-import type { AppSettings } from '../types/turbofetch';
+import { DownloadConfigurationPanel } from '../components/downloads/DownloadConfigurationPanel';
+import type { AppSettings, DownloadConfigValues } from '../types/turbofetch';
 
 interface ConnectionSettingsScreenProps {
   settings: AppSettings;
@@ -17,10 +18,19 @@ export function ConnectionSettingsScreen({
   onUpdated,
   onRefreshLocalEngine,
 }: ConnectionSettingsScreenProps) {
-  const [maxConcurrent, setMaxConcurrent] = useState(settings.max_concurrent_downloads);
-  const [speedLimitKbps, setSpeedLimitKbps] = useState(settings.speed_limit_kbps);
+  const [config, setConfig] = useState<DownloadConfigValues>({
+    profile: settings.default_profile,
+    chunk_mode: settings.chunk_mode || 'automatic',
+    requested_chunks: settings.manual_chunk_count || 8,
+    chunk_size_mode: settings.chunk_size_mode || 'automatic',
+    manual_chunk_size_kb: settings.manual_chunk_size_kb || 1024,
+    max_concurrent_downloads: settings.max_concurrent_downloads || 3,
+    max_retries: settings.max_retries ?? 5,
+    connection_timeout_seconds: settings.connection_timeout_seconds ?? 15,
+    speed_limit_kbps: settings.speed_limit_kbps ?? 0,
+    auto_adjust_connections: Boolean(settings.auto_adjust_connections ?? 1),
+  });
   const [autoRetry, setAutoRetry] = useState(Boolean(settings.auto_retry));
-  const [maxRetries, setMaxRetries] = useState(settings.max_retries);
   const [retryDelay, setRetryDelay] = useState(settings.retry_delay_seconds);
   const [localEngineUrl, setLocalEngineUrl] = useState(settings.local_engine_url);
   const [centralServerUrl, setCentralServerUrl] = useState(settings.central_server_url);
@@ -34,11 +44,18 @@ export function ConnectionSettingsScreen({
     setSavedNotice(false);
     try {
       const res = await apiClient.updateSettings({
-        max_concurrent_downloads: maxConcurrent,
-        speed_limit_kbps: speedLimitKbps,
+        default_profile: config.profile,
+        chunk_mode: config.chunk_mode,
+        manual_chunk_count: config.requested_chunks,
+        chunk_size_mode: config.chunk_size_mode,
+        manual_chunk_size_kb: config.manual_chunk_size_kb,
+        max_concurrent_downloads: config.max_concurrent_downloads,
+        speed_limit_kbps: config.speed_limit_kbps,
         auto_retry: autoRetry,
-        max_retries: maxRetries,
+        max_retries: config.max_retries,
         retry_delay_seconds: retryDelay,
+        connection_timeout_seconds: config.connection_timeout_seconds,
+        auto_adjust_connections: config.auto_adjust_connections,
         local_engine_url: localEngineUrl,
         central_server_url: centralServerUrl,
       });
@@ -65,7 +82,7 @@ export function ConnectionSettingsScreen({
             Local Python Engine IPC Bridge
           </h2>
           <p className="text-xs text-slate-400">
-            Run <code className="text-cyan-300">python3 -m turbofetch_core.ipc_server</code> locally on your device to enable native 4–64 connection Range transfers.
+            Run <code className="text-cyan-300">python3 -m turbofetch_core.ipc_server</code> locally on your device to enable native 1–64 connection Range transfers.
           </p>
           <div className="text-xs font-mono pt-1">
             Status:{' '}
@@ -91,55 +108,12 @@ export function ConnectionSettingsScreen({
         onSubmit={handleSave}
         className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-6 space-y-6"
       >
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          <div className="space-y-2">
-            <label htmlFor="cs-concurrent" className="block text-sm font-medium text-slate-200">
-              Max Concurrent Queue Jobs
-            </label>
-            <input
-              id="cs-concurrent"
-              type="number"
-              min={1}
-              max={12}
-              value={maxConcurrent}
-              onChange={(e) => setMaxConcurrent(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-cyan-400"
-            />
-          </div>
+        <DownloadConfigurationPanel value={config} onChange={setConfig} />
 
-          <div className="space-y-2">
-            <label htmlFor="cs-limit" className="block text-sm font-medium text-slate-200">
-              Global Speed Limit (KB/s, 0 = Unlimited)
-            </label>
-            <input
-              id="cs-limit"
-              type="number"
-              min={0}
-              step={128}
-              value={speedLimitKbps}
-              onChange={(e) => setSpeedLimitKbps(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-cyan-400"
-            />
-          </div>
-
-          <div className="space-y-2">
-            <label htmlFor="cs-retries" className="block text-sm font-medium text-slate-200">
-              Max Automatic Retries per Chunk
-            </label>
-            <input
-              id="cs-retries"
-              type="number"
-              min={0}
-              max={20}
-              value={maxRetries}
-              onChange={(e) => setMaxRetries(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-cyan-400"
-            />
-          </div>
-
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="space-y-2">
             <label htmlFor="cs-delay" className="block text-sm font-medium text-slate-200">
-              Base Retry Backoff Delay (seconds)
+              Base Retry Backoff Delay (sec)
             </label>
             <input
               id="cs-delay"
@@ -194,7 +168,7 @@ export function ConnectionSettingsScreen({
             {savedNotice && (
               <>
                 <CheckCircle2 className="w-4 h-4" />
-                <span>Connection settings saved to SQLite</span>
+                <span>Connection & chunk configuration defaults saved to SQLite</span>
               </>
             )}
           </div>
