@@ -33,6 +33,7 @@ class UserModel(Base):
     connection_timeout_seconds = Column(Integer, nullable=False, default=15)
     speed_limit_kbps = Column(Integer, nullable=False, default=0)
     auto_adjust_connections = Column(Boolean, nullable=False, default=True)
+    theme_mode = Column(String(16), nullable=False, default="light")
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
     devices = relationship("DeviceModel", back_populates="user", cascade="all, delete-orphan")

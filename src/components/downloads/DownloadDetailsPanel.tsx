@@ -104,7 +104,6 @@ export function DownloadDetailsPanel({
     onRefresh();
   };
 
-  // Real SVG speed & progress graphs from persisted download_speed_samples
   const maxSampleSpeed = Math.max(1024, ...samples.map((s) => s.speed_bps));
   const maxSampleBytes = Math.max(
     1,
@@ -137,103 +136,119 @@ export function DownloadDetailsPanel({
       : `0,${height - 7} ${width},${height - 7}`;
 
   return (
-    <div className="pt-4 mt-3 border-t border-[#1E2E4E] space-y-5">
+    <div className="pt-4 mt-3 border-t border-[var(--tf-border)] space-y-5">
       {/* Live Download Statistics Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-3 text-xs">
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">Live Speed</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-cyan-300">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">Live Speed</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-accent)]">
             {formatSpeed(job.speed_bps)}
           </div>
         </div>
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">Average Speed</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-slate-100">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">Average Speed</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-text)]">
             {formatSpeed(job.average_speed_bps)}
           </div>
         </div>
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">Peak Speed</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-slate-100">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">Peak Speed</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-text)]">
             {formatSpeed(job.peak_speed_bps)}
           </div>
         </div>
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">ETA</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-slate-100">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">ETA</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-text)]">
             {formatEta(job.total_bytes, job.downloaded_bytes, job.speed_bps)}
           </div>
         </div>
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">Active Elapsed</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-slate-100">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">Active Elapsed</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-text)]">
             {formatDuration(job.active_elapsed_seconds)}
           </div>
         </div>
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
-          <div className="text-slate-400">Wall-Clock / Verify</div>
-          <div className="mt-1 font-mono tabular-nums font-semibold text-slate-100">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
+          <div className="text-[var(--tf-text-secondary)]">Wall-Clock / Verify</div>
+          <div className="mt-1 font-mono tabular-nums font-semibold text-[var(--tf-text)]">
             {formatDuration(job.wall_clock_seconds)} / {job.verification_duration_seconds.toFixed(1)}s
           </div>
         </div>
       </div>
 
       {/* Source Server Response Information */}
-      <div className="p-3.5 rounded-lg bg-[#070D1A] border border-[#1E2E4E] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono">
+      <div className="p-3.5 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs font-mono">
         <div>
-          <div className="text-slate-500">HTTP Status</div>
-          <div className="text-slate-200 mt-0.5">{job.http_status ?? 'Pending'}</div>
+          <div className="text-[var(--tf-text-secondary)]">HTTP Status</div>
+          <div className="text-[var(--tf-text)] mt-0.5">{job.http_status ?? 'Pending'}</div>
         </div>
         <div>
-          <div className="text-slate-500">Range Support</div>
-          <div className="text-slate-200 mt-0.5">{job.supports_ranges ? '206 Partial Content' : 'Single-Stream'}</div>
+          <div className="text-[var(--tf-text-secondary)]">Range Support</div>
+          <div className="text-[var(--tf-text)] mt-0.5">
+            {job.supports_ranges ? '206 Partial Content' : 'Single-Stream'}
+          </div>
         </div>
         <div>
-          <div className="text-slate-500">Content-Type</div>
-          <div className="text-slate-200 mt-0.5 truncate" title={job.content_type || undefined}>
+          <div className="text-[var(--tf-text-secondary)]">Content-Type</div>
+          <div className="text-[var(--tf-text)] mt-0.5 truncate" title={job.content_type || undefined}>
             {job.content_type || 'Unknown'}
           </div>
         </div>
         <div>
-          <div className="text-slate-500">ETag</div>
-          <div className="text-slate-200 mt-0.5 truncate" title={job.etag || undefined}>
+          <div className="text-[var(--tf-text-secondary)]">ETag</div>
+          <div className="text-[var(--tf-text)] mt-0.5 truncate" title={job.etag || undefined}>
             {job.etag || 'None'}
           </div>
         </div>
         <div>
-          <div className="text-slate-500">Last-Modified</div>
-          <div className="text-slate-200 mt-0.5 truncate" title={job.last_modified || undefined}>
+          <div className="text-[var(--tf-text-secondary)]">Last-Modified</div>
+          <div className="text-[var(--tf-text)] mt-0.5 truncate" title={job.last_modified || undefined}>
             {job.last_modified || 'None'}
           </div>
         </div>
         <div>
-          <div className="text-slate-500">Verification</div>
-          <div className="text-slate-200 mt-0.5">{job.verification_status}</div>
+          <div className="text-[var(--tf-text-secondary)]">Verification</div>
+          <div className="text-[var(--tf-text)] mt-0.5">{job.verification_status}</div>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums text-slate-300">
-        <div>Downloaded: {formatBytes(job.downloaded_bytes)} ({pct}%)</div>
-        <div>Remaining: {remainingBytes !== null ? formatBytes(remainingBytes) : 'Unknown'}</div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums text-[var(--tf-text-secondary)]">
         <div>
-          Connections: {job.active_connections} active · {job.requested_chunks} configured ({job.chunk_mode})
+          Downloaded: <span className="text-[var(--tf-text)]">{formatBytes(job.downloaded_bytes)} ({pct}%)</span>
         </div>
         <div>
-          Health: {job.health_status} · Retries {job.retry_count} · Failures {job.failure_count}
+          Remaining:{' '}
+          <span className="text-[var(--tf-text)]">
+            {remainingBytes !== null ? formatBytes(remainingBytes) : 'Unknown'}
+          </span>
+        </div>
+        <div>
+          Connections:{' '}
+          <span className="text-[var(--tf-text)]">
+            {job.active_connections} active · {job.requested_chunks} configured ({job.chunk_mode})
+          </span>
+        </div>
+        <div>
+          Health:{' '}
+          <span className="text-[var(--tf-text)]">
+            {job.health_status} · Retries {job.retry_count} · Failures {job.failure_count}
+          </span>
         </div>
       </div>
 
       {/* Live Speed & Download Progress Graphs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
+        <div className="p-3.5 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
           <div className="flex items-center justify-between text-xs mb-2">
-            <span className="font-medium text-slate-300">Live Speed Telemetry Graph</span>
-            <span className="font-mono text-slate-400">{samples.length} engine samples</span>
+            <span className="font-medium text-[var(--tf-text)]">Live Speed Telemetry Graph</span>
+            <span className="font-mono text-[var(--tf-text-secondary)]">{samples.length} engine samples</span>
           </div>
           <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-24">
+            <line x1="0" y1={height * 0.5} x2={width} y2={height * 0.5} stroke="var(--tf-border)" strokeDasharray="3 4" />
             <polyline
               fill="none"
-              stroke="#22D3EE"
+              stroke="var(--tf-accent)"
               strokeWidth="2"
               strokeLinejoin="round"
               points={speedPolyline}
@@ -241,17 +256,18 @@ export function DownloadDetailsPanel({
           </svg>
         </div>
 
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
+        <div className="p-3.5 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">
           <div className="flex items-center justify-between text-xs mb-2">
-            <span className="font-medium text-slate-300">Download Progress Curve</span>
-            <span className="font-mono text-slate-400">
+            <span className="font-medium text-[var(--tf-text)]">Download Progress Curve</span>
+            <span className="font-mono text-[var(--tf-text-secondary)]">
               {formatBytes(job.downloaded_bytes)} / {formatBytes(job.total_bytes)}
             </span>
           </div>
           <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-24">
+            <line x1="0" y1={height * 0.5} x2={width} y2={height * 0.5} stroke="var(--tf-border)" strokeDasharray="3 4" />
             <polyline
               fill="none"
-              stroke="#10B981"
+              stroke="var(--tf-success)"
               strokeWidth="2"
               strokeLinejoin="round"
               points={progressPolyline}
@@ -285,7 +301,7 @@ export function DownloadDetailsPanel({
             type="button"
             onClick={handleSaveConfig}
             disabled={savingConfig}
-            className="px-4 py-2 bg-[#152544] hover:bg-[#1C3159] border border-cyan-500/40 text-xs font-medium text-cyan-300 rounded-lg whitespace-nowrap"
+            className="px-4 py-2 bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white text-xs font-medium rounded-lg whitespace-nowrap"
           >
             {savingConfig ? 'Applying...' : 'Apply Download Configuration'}
           </button>
@@ -295,14 +311,14 @@ export function DownloadDetailsPanel({
       {/* Errors & Recovery Events */}
       {events.length > 0 && (
         <div className="space-y-2">
-          <h4 className="font-display text-xs font-semibold text-slate-200">
+          <h4 className="text-xs font-semibold text-[var(--tf-text)]">
             Transfer Events & Recovery Log
           </h4>
-          <div className="bg-[#070D1A] border border-[#1E2E4E] rounded-lg divide-y divide-[#1E2E4E] max-h-40 overflow-y-auto text-xs font-mono">
+          <div className="bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] rounded-lg divide-y divide-[var(--tf-border)] max-h-40 overflow-y-auto text-xs font-mono">
             {events.map((ev) => (
               <div key={ev.id} className="px-3 py-2 flex items-center justify-between gap-3">
-                <span className="text-slate-300 truncate">{ev.message}</span>
-                <span className="text-slate-500 shrink-0">{formatTimestamp(ev.created_at)}</span>
+                <span className="text-[var(--tf-text)] truncate">{ev.message}</span>
+                <span className="text-[var(--tf-text-secondary)] shrink-0">{formatTimestamp(ev.created_at)}</span>
               </div>
             ))}
           </div>

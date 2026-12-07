@@ -14,25 +14,29 @@ export function DownloadProfilesScreen({
   return (
     <div className="max-w-5xl space-y-6">
       <div>
-        <p className="text-sm text-slate-400">
+        <p className="text-sm text-[var(--tf-text-secondary)]">
           Select the default adaptive concurrency profile for new transfers. Your choice is persisted in SQLite user preferences and synced across paired devices.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section
-          className={`bg-[#101A30] rounded-xl p-6 border transition-colors ${
-            activeProfile === 'max_speed' ? 'border-cyan-400/70' : 'border-[#1E2E4E]'
+          className={`bg-[var(--tf-surface)] rounded-xl p-6 border transition-colors ${
+            activeProfile === 'max_speed'
+              ? 'border-[var(--tf-accent)]'
+              : 'border-[var(--tf-border)]'
           }`}
         >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-[#070D1A] border border-[#1E2E4E] flex items-center justify-center">
-                <Zap className="w-5 h-5 text-cyan-400" />
+              <div className="w-10 h-10 rounded-lg bg-[var(--tf-accent-soft)] border border-[var(--tf-border)] flex items-center justify-center">
+                <Zap className="w-5 h-5 text-[var(--tf-accent)]" />
               </div>
               <div>
-                <h2 className="font-display text-lg font-semibold text-slate-100">Maximum Speed</h2>
-                <div className="text-xs font-mono text-cyan-300">Adaptive 4–64 connections</div>
+                <h2 className="text-lg font-semibold text-[var(--tf-text)]">Maximum Speed</h2>
+                <div className="text-xs font-mono text-[var(--tf-accent)]">
+                  Adaptive 4–64 connections
+                </div>
               </div>
             </div>
 
@@ -41,8 +45,8 @@ export function DownloadProfilesScreen({
               onClick={() => onSelectProfile('max_speed')}
               className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 activeProfile === 'max_speed'
-                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+                  ? 'bg-[var(--tf-accent-soft)] text-[var(--tf-accent-text)] border border-[var(--tf-accent)]'
+                  : 'bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white'
               }`}
             >
               {activeProfile === 'max_speed' ? (
@@ -56,47 +60,51 @@ export function DownloadProfilesScreen({
             </button>
           </div>
 
-          <p className="mt-4 text-sm text-slate-300">
+          <p className="mt-4 text-sm text-[var(--tf-text-secondary)]">
             Designed to achieve the highest practical download throughput on broadband and fiber desktop links without saturating remote servers.
           </p>
 
-          <dl className="mt-5 pt-4 border-t border-[#1E2E4E] space-y-2.5 text-xs">
+          <dl className="mt-5 pt-4 border-t border-[var(--tf-border)] space-y-2.5 text-xs">
             <div className="flex justify-between">
-              <dt className="text-slate-400">Connection Range</dt>
-              <dd className="font-mono text-slate-100">4 to 64 parallel HTTP Range sockets</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Connection Range</dt>
+              <dd className="font-mono text-[var(--tf-text)]">4 to 64 parallel HTTP Range sockets</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Initial Socket Pool</dt>
-              <dd className="font-mono text-slate-100">8 connections (+4 scale-up step)</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Initial Socket Pool</dt>
+              <dd className="font-mono text-[var(--tf-text)]">8 connections (+4 scale-up step)</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Minimum Chunk Size</dt>
-              <dd className="font-mono text-slate-100">512 KiB</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Minimum Chunk Size</dt>
+              <dd className="font-mono text-[var(--tf-text)]">512 KiB</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Device Resource Guard</dt>
-              <dd className="font-mono text-slate-100">90% CPU / 88% RAM ceiling</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Device Resource Guard</dt>
+              <dd className="font-mono text-[var(--tf-text)]">90% CPU / 88% RAM ceiling</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Range Unsupported Fallback</dt>
-              <dd className="font-mono text-slate-100">Automatic single-stream</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Range Unsupported Fallback</dt>
+              <dd className="font-mono text-[var(--tf-text)]">Automatic single-stream</dd>
             </div>
           </dl>
         </section>
 
         <section
-          className={`bg-[#101A30] rounded-xl p-6 border transition-colors ${
-            activeProfile === 'balanced' ? 'border-cyan-400/70' : 'border-[#1E2E4E]'
+          className={`bg-[var(--tf-surface)] rounded-xl p-6 border transition-colors ${
+            activeProfile === 'balanced'
+              ? 'border-[var(--tf-accent)]'
+              : 'border-[var(--tf-border)]'
           }`}
         >
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-[#070D1A] border border-[#1E2E4E] flex items-center justify-center">
-                <Gauge className="w-5 h-5 text-blue-400" />
+              <div className="w-10 h-10 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] flex items-center justify-center">
+                <Gauge className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
               </div>
               <div>
-                <h2 className="font-display text-lg font-semibold text-slate-100">Balanced</h2>
-                <div className="text-xs font-mono text-blue-300">Adaptive 4–16 connections</div>
+                <h2 className="text-lg font-semibold text-[var(--tf-text)]">Balanced</h2>
+                <div className="text-xs font-mono text-indigo-600 dark:text-indigo-400">
+                  Adaptive 4–16 connections
+                </div>
               </div>
             </div>
 
@@ -105,8 +113,8 @@ export function DownloadProfilesScreen({
               onClick={() => onSelectProfile('balanced')}
               className={`px-4 py-2 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                 activeProfile === 'balanced'
-                  ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
-                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+                  ? 'bg-[var(--tf-accent-soft)] text-[var(--tf-accent-text)] border border-[var(--tf-accent)]'
+                  : 'bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white'
               }`}
             >
               {activeProfile === 'balanced' ? (
@@ -120,30 +128,30 @@ export function DownloadProfilesScreen({
             </button>
           </div>
 
-          <p className="mt-4 text-sm text-slate-300">
+          <p className="mt-4 text-sm text-[var(--tf-text-secondary)]">
             Provides steady multi-stream acceleration with reduced CPU, memory, and battery impact—tailored for background queues and Android devices.
           </p>
 
-          <dl className="mt-5 pt-4 border-t border-[#1E2E4E] space-y-2.5 text-xs">
+          <dl className="mt-5 pt-4 border-t border-[var(--tf-border)] space-y-2.5 text-xs">
             <div className="flex justify-between">
-              <dt className="text-slate-400">Connection Range</dt>
-              <dd className="font-mono text-slate-100">4 to 16 parallel HTTP Range sockets</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Connection Range</dt>
+              <dd className="font-mono text-[var(--tf-text)]">4 to 16 parallel HTTP Range sockets</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Initial Socket Pool</dt>
-              <dd className="font-mono text-slate-100">4 connections (+2 scale-up step)</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Initial Socket Pool</dt>
+              <dd className="font-mono text-[var(--tf-text)]">4 connections (+2 scale-up step)</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Minimum Chunk Size</dt>
-              <dd className="font-mono text-slate-100">1 MiB</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Minimum Chunk Size</dt>
+              <dd className="font-mono text-[var(--tf-text)]">1 MiB</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Device Resource Guard</dt>
-              <dd className="font-mono text-slate-100">65% CPU / 75% RAM ceiling</dd>
+              <dt className="text-[var(--tf-text-secondary)]">Device Resource Guard</dt>
+              <dd className="font-mono text-[var(--tf-text)]">65% CPU / 75% RAM ceiling</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">HTTP 429 / 503 Policy</dt>
-              <dd className="font-mono text-slate-100">50% immediate backoff + Retry-After</dd>
+              <dt className="text-[var(--tf-text-secondary)]">HTTP 429 / 503 Policy</dt>
+              <dd className="font-mono text-[var(--tf-text)]">50% immediate backoff + Retry-After</dd>
             </div>
           </dl>
         </section>

@@ -1,17 +1,19 @@
 import React from 'react';
 import {
-  LayoutDashboard,
-  PlusCircle,
   ArrowDownToLine,
-  ListOrdered,
-  CheckSquare,
-  History,
   BarChart3,
-  Sliders,
+  CheckSquare,
   Gauge,
-  Laptop,
-  Settings,
+  History,
   Info,
+  Laptop,
+  LayoutDashboard,
+  ListOrdered,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PlusCircle,
+  Settings,
+  Sliders,
   X,
 } from 'lucide-react';
 import type { ScreenId } from '../../types/turbofetch';
@@ -34,6 +36,8 @@ interface SidebarProps {
   completedCount: number;
   wsConnected: boolean;
   localEngineReachable: boolean;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -46,6 +50,8 @@ export function Sidebar({
   completedCount,
   wsConnected,
   localEngineReachable,
+  collapsed,
+  onToggleCollapse,
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
@@ -57,9 +63,9 @@ export function Sidebar({
         { id: 'new-download', label: 'New Download', Icon: PlusCircle },
         { id: 'active-downloads', label: 'Active Downloads', Icon: ArrowDownToLine, badge: activeCount },
         { id: 'download-queue', label: 'Download Queue', Icon: ListOrdered, badge: queueCount },
-        { id: 'completed-downloads', label: 'Completed Downloads', Icon: CheckSquare, badge: completedCount },
-        { id: 'download-history', label: 'Download History', Icon: History },
-        { id: 'download-analytics', label: 'Download Analytics', Icon: BarChart3 },
+        { id: 'completed-downloads', label: 'Completed', Icon: CheckSquare, badge: completedCount },
+        { id: 'download-history', label: 'History', Icon: History },
+        { id: 'download-analytics', label: 'Analytics', Icon: BarChart3 },
       ],
     },
     {
@@ -67,14 +73,14 @@ export function Sidebar({
       items: [
         { id: 'download-profiles', label: 'Download Profiles', Icon: Gauge },
         { id: 'connection-settings', label: 'Connection Settings', Icon: Sliders },
-        { id: 'device-management', label: 'Device Management', Icon: Laptop },
+        { id: 'device-management', label: 'Devices', Icon: Laptop },
       ],
     },
     {
       label: 'System',
       items: [
-        { id: 'application-settings', label: 'Application Settings', Icon: Settings },
-        { id: 'about', label: 'About TurboFetch', Icon: Info },
+        { id: 'application-settings', label: 'Settings', Icon: Settings },
+        { id: 'about', label: 'About', Icon: Info },
       ],
     },
   ];
@@ -88,58 +94,81 @@ export function Sidebar({
     <>
       {mobileOpen && (
         <div
-          className="fixed inset-0 z-40 bg-black/60 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
           onClick={onCloseMobile}
           aria-hidden="true"
         />
       )}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-64 bg-[#0B1325] border-r border-[#1E2E4E] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
-          mobileOpen ? 'translate-x-0' : '-translate-x-full'
-        }`}
+        className={`fixed inset-y-0 left-0 z-50 bg-[var(--tf-surface)] border-r border-[var(--tf-border)] flex flex-col transition-all duration-150 lg:static lg:translate-x-0 ${
+          collapsed ? 'w-[72px]' : 'w-64'
+        } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        <div className="flex items-center justify-between px-5 py-4 border-b border-[#1E2E4E]">
+        <div
+          className={`h-16 flex items-center ${
+            collapsed ? 'justify-center px-2' : 'justify-between px-4'
+          } border-b border-[var(--tf-border)] shrink-0`}
+        >
           <button
             type="button"
             onClick={() => handleSelect('dashboard')}
-            className="flex items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 rounded-md"
+            title="TURBOFETCH"
+            className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tf-accent)] rounded-md"
           >
-            <svg
-              width="28"
-              height="28"
-              viewBox="0 0 28 28"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <rect width="28" height="28" rx="6" fill="#0F1F3D" stroke="#22D3EE" strokeWidth="1.25" />
-              <path
-                d="M7 9.5H21M14 9.5V20M14 20L9.5 15.5M14 20L18.5 15.5"
-                stroke="#22D3EE"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
-              TURBOFETCH
-            </span>
+            <div className="w-8 h-8 rounded-lg bg-[var(--tf-accent)] flex items-center justify-center shrink-0">
+              <ArrowDownToLine className="w-4 h-4 text-white" />
+            </div>
+            {!collapsed && (
+              <span className="text-base font-bold tracking-tight text-[var(--tf-text)] whitespace-nowrap">
+                TURBOFETCH
+              </span>
+            )}
           </button>
+
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className="hidden lg:inline-flex p-1.5 text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)] rounded-md"
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onCloseMobile}
-            className="p-2 text-slate-400 hover:text-slate-100 lg:hidden"
+            className="p-2 text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] lg:hidden"
             aria-label="Close navigation menu"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6" aria-label="Main navigation">
+        {collapsed && (
+          <div className="hidden lg:flex justify-center py-2 border-b border-[var(--tf-border)]">
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              className="p-1.5 text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)] rounded-md"
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5" aria-label="Main navigation">
           {groups.map((group) => (
             <div key={group.label}>
-              <div className="px-3 mb-2 text-xs font-medium text-slate-400">{group.label}</div>
+              {!collapsed && (
+                <div className="px-2.5 mb-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--tf-text-secondary)]">
+                  {group.label}
+                </div>
+              )}
               <ul className="space-y-0.5">
                 {group.items.map(({ id, label, Icon, badge }) => {
                   const isActive = activeScreen === id;
@@ -148,18 +177,26 @@ export function Sidebar({
                       <button
                         type="button"
                         onClick={() => handleSelect(id)}
-                        className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                        title={collapsed ? label : undefined}
+                        aria-label={label}
+                        className={`w-full flex items-center ${
+                          collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
+                        } gap-2.5 py-2 rounded-lg text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--tf-accent)] ${
                           isActive
-                            ? 'bg-[#152544] text-cyan-300 border border-cyan-500/30'
-                            : 'text-slate-300 hover:text-slate-100 hover:bg-[#101A30] border border-transparent'
+                            ? 'bg-[var(--tf-accent-soft)] text-[var(--tf-accent-text)]'
+                            : 'text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)]'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 min-w-0">
-                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-cyan-400' : 'text-slate-400'}`} />
-                          <span className="truncate whitespace-nowrap">{label}</span>
+                          <Icon
+                            className={`w-4 h-4 shrink-0 ${
+                              isActive ? 'text-[var(--tf-accent)]' : 'text-[var(--tf-text-secondary)]'
+                            }`}
+                          />
+                          {!collapsed && <span className="truncate whitespace-nowrap">{label}</span>}
                         </span>
-                        {typeof badge === 'number' && badge > 0 && (
-                          <span className="font-mono tabular-nums text-xs text-slate-400 shrink-0">
+                        {!collapsed && typeof badge === 'number' && badge > 0 && (
+                          <span className="font-mono tabular-nums text-xs text-[var(--tf-text-secondary)] shrink-0">
                             {badge}
                           </span>
                         )}
@@ -172,20 +209,30 @@ export function Sidebar({
           ))}
         </nav>
 
-        <div className="px-4 py-3.5 border-t border-[#1E2E4E] text-xs space-y-1.5 bg-[#091020]">
-          <div className="flex items-center justify-between text-slate-400">
-            <span>Control Plane Sync</span>
-            <span className={`font-mono ${wsConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
-              {wsConnected ? 'WebSocket Live' : 'Reconnecting'}
-            </span>
+        {!collapsed && (
+          <div className="px-4 py-3 border-t border-[var(--tf-border)] text-xs space-y-1.5 bg-[var(--tf-bg-secondary)]">
+            <div className="flex items-center justify-between text-[var(--tf-text-secondary)]">
+              <span>Server Sync</span>
+              <span
+                className={`font-mono ${
+                  wsConnected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+                }`}
+              >
+                {wsConnected ? 'Connected' : 'Reconnecting'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[var(--tf-text-secondary)]">
+              <span>Local Engine</span>
+              <span
+                className={`font-mono ${
+                  localEngineReachable ? 'text-[var(--tf-accent)]' : 'text-[var(--tf-text-secondary)]'
+                }`}
+              >
+                {localEngineReachable ? 'Ready' : 'Standby'}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-slate-400">
-            <span>Local Python Engine</span>
-            <span className={`font-mono ${localEngineReachable ? 'text-cyan-400' : 'text-slate-400'}`}>
-              {localEngineReachable ? 'Connected' : 'Not Detected'}
-            </span>
-          </div>
-        </div>
+        )}
       </aside>
     </>
   );

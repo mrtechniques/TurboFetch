@@ -32,13 +32,13 @@ export function DownloadQueueScreen({
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <p className="text-sm text-slate-400">
+        <p className="text-sm text-[var(--tf-text-secondary)]">
           Ordered transfer queue synchronized across your paired Windows Desktop and Android Mobile engines.
         </p>
         <button
           type="button"
           onClick={() => onNavigate('new-download')}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#152544] hover:bg-[#1B3057] border border-[#253B66] text-cyan-300 text-xs font-medium rounded-lg whitespace-nowrap w-fit"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white text-xs font-medium rounded-lg whitespace-nowrap w-fit"
         >
           <Plus className="w-3.5 h-3.5" />
           <span>Queue Download</span>
@@ -46,17 +46,17 @@ export function DownloadQueueScreen({
       </div>
 
       {queued.length === 0 ? (
-        <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl px-6 py-14 text-center">
-          <p className="text-sm font-medium text-slate-200">Download queue is empty</p>
-          <p className="text-xs text-slate-400 mt-1">
+        <div className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl px-6 py-14 text-center">
+          <p className="text-sm font-medium text-[var(--tf-text)]">Download queue is empty</p>
+          <p className="text-xs text-[var(--tf-text-secondary)] mt-1">
             Queued or scheduled URLs appear here in execution priority order.
           </p>
         </div>
       ) : (
-        <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl overflow-x-auto">
+        <div className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#1E2E4E] text-xs text-slate-400">
+              <tr className="border-b border-[var(--tf-border)] bg-[var(--tf-bg-secondary)] text-xs text-[var(--tf-text-secondary)]">
                 <th className="py-3 px-4 font-medium">#</th>
                 <th className="py-3 px-4 font-medium">File</th>
                 <th className="py-3 px-4 font-medium">Profile</th>
@@ -66,26 +66,28 @@ export function DownloadQueueScreen({
                 <th className="py-3 px-4 font-medium text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1E2E4E] text-sm">
+            <tbody className="divide-y divide-[var(--tf-border)] text-sm">
               {queued.map((job, idx) => (
-                <tr key={job.id} className="hover:bg-[#14203A]">
-                  <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-400">
+                <tr key={job.id} className="hover:bg-[var(--tf-surface-hover)]">
+                  <td className="py-3 px-4 font-mono tabular-nums text-xs text-[var(--tf-text-secondary)]">
                     {idx + 1}
                   </td>
                   <td className="py-3 px-4 max-w-xs">
-                    <div className="font-medium text-slate-100 truncate">{job.filename}</div>
-                    <div className="text-xs text-slate-400 font-mono truncate">{job.destination_dir}</div>
+                    <div className="font-medium text-[var(--tf-text)] truncate">{job.filename}</div>
+                    <div className="text-xs text-[var(--tf-text-secondary)] font-mono truncate">
+                      {job.destination_dir}
+                    </div>
                   </td>
-                  <td className="py-3 px-4 text-xs text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-xs text-[var(--tf-text-secondary)] whitespace-nowrap">
                     {job.profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'}
                   </td>
                   <td className="py-3 px-4">
                     <StatusText status={job.status} />
                   </td>
-                  <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-400 whitespace-nowrap">
+                  <td className="py-3 px-4 font-mono tabular-nums text-xs text-[var(--tf-text-secondary)] whitespace-nowrap">
                     {job.scheduled_for ? formatTimestamp(job.scheduled_for) : 'Immediate'}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-[var(--tf-text)] whitespace-nowrap">
                     {formatBytes(job.total_bytes)}
                   </td>
                   <td className="py-3 px-4">
@@ -93,7 +95,7 @@ export function DownloadQueueScreen({
                       <button
                         type="button"
                         onClick={() => handleTriggerBrowser(job)}
-                        className="p-1.5 text-cyan-300 hover:bg-[#070D1A] rounded-md"
+                        className="p-1.5 text-[var(--tf-accent)] hover:bg-[var(--tf-bg-secondary)] rounded-md"
                         title="Run browser single-stream fetch"
                         aria-label={`Start browser transfer for ${job.filename}`}
                       >
@@ -102,7 +104,7 @@ export function DownloadQueueScreen({
                       <button
                         type="button"
                         onClick={() => onJobAction(job.id, 'move_up')}
-                        className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-[#070D1A] rounded-md"
+                        className="p-1.5 text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] hover:bg-[var(--tf-bg-secondary)] rounded-md"
                         title="Move up"
                         aria-label="Move up"
                       >
@@ -111,7 +113,7 @@ export function DownloadQueueScreen({
                       <button
                         type="button"
                         onClick={() => onJobAction(job.id, 'move_down')}
-                        className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-[#070D1A] rounded-md"
+                        className="p-1.5 text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] hover:bg-[var(--tf-bg-secondary)] rounded-md"
                         title="Move down"
                         aria-label="Move down"
                       >
@@ -120,7 +122,7 @@ export function DownloadQueueScreen({
                       <button
                         type="button"
                         onClick={() => onJobAction(job.id, 'cancel')}
-                        className="p-1.5 text-slate-400 hover:text-amber-300 hover:bg-[#070D1A] rounded-md"
+                        className="p-1.5 text-[var(--tf-text-secondary)] hover:text-amber-600 dark:hover:text-amber-400 hover:bg-[var(--tf-bg-secondary)] rounded-md"
                         title="Cancel"
                         aria-label="Cancel"
                       >
@@ -129,7 +131,7 @@ export function DownloadQueueScreen({
                       <button
                         type="button"
                         onClick={() => onDeleteJob(job.id)}
-                        className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-[#070D1A] rounded-md"
+                        className="p-1.5 text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--tf-bg-secondary)] rounded-md"
                         title="Remove"
                         aria-label="Remove"
                       >

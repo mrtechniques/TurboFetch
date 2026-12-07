@@ -44,17 +44,17 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <Search className="w-4 h-4 text-[var(--tf-text-secondary)] absolute left-3 top-2.5" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search filename, URL, or SHA-256..."
-              className="pl-9 pr-3 py-2 bg-[#101A30] border border-[#1E2E4E] rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400 w-64"
+              className="pl-9 pr-3 py-2 tf-input rounded-lg text-xs w-64"
             />
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#0B1325] border border-[#1E2E4E] rounded-lg">
+          <div className="flex items-center gap-1 p-1 bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-lg">
             {(['all', 'completed', 'failed', 'cancelled'] as const).map((tab) => (
               <button
                 key={tab}
@@ -62,8 +62,8 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
                 onClick={() => setStatusFilter(tab)}
                 className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors ${
                   statusFilter === tab
-                    ? 'bg-[#152544] text-cyan-300'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-[var(--tf-accent-soft)] text-[var(--tf-accent-text)]'
+                    : 'text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)]'
                 }`}
               >
                 {tab}
@@ -75,7 +75,7 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
             aria-label="Sort download history"
-            className="px-3 py-2 bg-[#101A30] border border-[#1E2E4E] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-cyan-400"
+            className="px-3 py-2 tf-input rounded-lg text-xs"
           >
             <option value="recorded">Sort: Most Recent</option>
             <option value="size">Sort: File Size</option>
@@ -89,7 +89,7 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
           <button
             type="button"
             onClick={onClearHistory}
-            className="inline-flex items-center gap-1.5 px-3 py-2 bg-[#101A30] border border-[#1E2E4E] hover:border-red-400/50 text-xs text-slate-300 hover:text-red-300 rounded-lg whitespace-nowrap w-fit"
+            className="inline-flex items-center gap-1.5 px-3 py-2 bg-[var(--tf-surface)] border border-[var(--tf-border)] hover:border-red-500 text-xs text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 rounded-lg whitespace-nowrap w-fit"
           >
             <Trash2 className="w-3.5 h-3.5" />
             <span>Clear History</span>
@@ -98,17 +98,17 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl px-6 py-14 text-center">
-          <p className="text-sm font-medium text-slate-200">No transfer history recorded</p>
-          <p className="text-xs text-slate-400 mt-1">
+        <div className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl px-6 py-14 text-center">
+          <p className="text-sm font-medium text-[var(--tf-text)]">No transfer history recorded</p>
+          <p className="text-xs text-[var(--tf-text-secondary)] mt-1">
             Completed, failed, and cancelled transfers are logged here with verification status, peak/average speeds, and connection metrics.
           </p>
         </div>
       ) : (
-        <div className="bg-[#101A30] border border-[#1E2E4E] rounded-xl overflow-x-auto">
+        <div className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-[#1E2E4E] text-xs text-slate-400">
+              <tr className="border-b border-[var(--tf-border)] bg-[var(--tf-bg-secondary)] text-xs text-[var(--tf-text-secondary)]">
                 <th className="py-3 px-4 font-medium">File & Source</th>
                 <th className="py-3 px-4 font-medium">Outcome & Verification</th>
                 <th className="py-3 px-4 font-medium">Profile & Mode</th>
@@ -120,14 +120,16 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
                 <th className="py-3 px-4 font-medium text-right">Recorded</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#1E2E4E] text-xs">
+            <tbody className="divide-y divide-[var(--tf-border)] text-xs">
               {filtered.map((item) => (
-                <tr key={item.id} className="hover:bg-[#14203A]">
+                <tr key={item.id} className="hover:bg-[var(--tf-surface-hover)]">
                   <td className="py-3 px-4 max-w-xs">
-                    <div className="font-medium text-slate-100 truncate">{item.filename}</div>
-                    <div className="text-slate-400 font-mono truncate">{item.url}</div>
+                    <div className="font-medium text-[var(--tf-text)] truncate">{item.filename}</div>
+                    <div className="text-[var(--tf-text-secondary)] font-mono truncate">
+                      {item.url}
+                    </div>
                     {item.sha256 && (
-                      <div className="text-[11px] text-slate-500 font-mono truncate">
+                      <div className="text-[11px] text-[var(--tf-text-secondary)] font-mono truncate">
                         SHA-256: {item.sha256.slice(0, 16)}…
                       </div>
                     )}
@@ -136,46 +138,48 @@ export function DownloadHistoryScreen({ history, onClearHistory }: DownloadHisto
                     <div
                       className={`capitalize font-medium ${
                         item.final_status === 'completed'
-                          ? 'text-emerald-400'
+                          ? 'text-emerald-600 dark:text-emerald-400'
                           : item.final_status === 'failed'
-                            ? 'text-red-400'
-                            : 'text-slate-400'
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-[var(--tf-text-secondary)]'
                       }`}
                     >
                       {item.final_status}
                     </div>
-                    <div className="text-[11px] font-mono text-slate-400">
+                    <div className="text-[11px] font-mono text-[var(--tf-text-secondary)]">
                       {item.verification_status}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-[var(--tf-text)] whitespace-nowrap">
                     <div>{item.profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'}</div>
-                    <div className="text-[11px] font-mono text-slate-400 capitalize">
+                    <div className="text-[11px] font-mono text-[var(--tf-text-secondary)] capitalize">
                       {item.chunk_mode} · {item.device_name}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--tf-text)] whitespace-nowrap">
                     {item.actual_connections} / {item.configured_connections}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--tf-text)] whitespace-nowrap">
                     {formatBytes(item.total_bytes)}
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                    <div className="text-cyan-300">{formatSpeed(item.avg_speed_bps)}</div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[var(--tf-accent)] font-medium">
+                      {formatSpeed(item.avg_speed_bps)}
+                    </div>
+                    <div className="text-[11px] text-[var(--tf-text-secondary)]">
                       Peak {formatSpeed(item.peak_speed_bps)}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--tf-text)] whitespace-nowrap">
                     <div>{formatDuration(item.duration_seconds)}</div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-[var(--tf-text-secondary)]">
                       Wall {formatDuration(item.wall_clock_seconds)}
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--tf-text)] whitespace-nowrap">
                     {item.retry_count} / {item.failure_count}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[var(--tf-text-secondary)] whitespace-nowrap">
                     {formatTimestamp(item.recorded_at)}
                   </td>
                 </tr>

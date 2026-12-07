@@ -1,6 +1,7 @@
 export type DownloadProfileId = 'max_speed' | 'balanced';
 export type ChunkMode = 'automatic' | 'manual';
 export type ChunkSizeMode = 'automatic' | 'manual';
+export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ChunkStatus =
   | 'PENDING'
@@ -160,6 +161,7 @@ export interface AppSettings {
   manual_chunk_size_kb: number;
   connection_timeout_seconds: number;
   auto_adjust_connections: number;
+  theme_mode?: ThemeMode;
   updated_at: string;
 }
 

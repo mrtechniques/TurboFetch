@@ -14,14 +14,14 @@ interface ChunkMonitorPanelProps {
 }
 
 const CHUNK_STATUS_STYLES: Record<ChunkStatus, string> = {
-  PENDING: 'text-slate-400',
-  CONNECTING: 'text-sky-400',
-  DOWNLOADING: 'text-cyan-300',
-  RETRYING: 'text-amber-300',
-  PAUSED: 'text-amber-400',
-  COMPLETED: 'text-emerald-400',
-  FAILED: 'text-red-400',
-  CANCELLED: 'text-slate-500',
+  PENDING: 'text-gray-500 dark:text-gray-400',
+  CONNECTING: 'text-sky-600 dark:text-sky-400',
+  DOWNLOADING: 'text-blue-600 dark:text-blue-400',
+  RETRYING: 'text-amber-600 dark:text-amber-400',
+  PAUSED: 'text-amber-600 dark:text-amber-400',
+  COMPLETED: 'text-emerald-600 dark:text-emerald-400',
+  FAILED: 'text-red-600 dark:text-red-400',
+  CANCELLED: 'text-gray-500 dark:text-gray-400',
 };
 
 export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorPanelProps) {
@@ -56,19 +56,19 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
     <div className="space-y-3">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="space-y-1">
-          <h4 className="font-display text-sm font-semibold text-slate-100">
+          <h4 className="text-sm font-semibold text-[var(--tf-text)]">
             Individual Chunk Monitor
           </h4>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-slate-400">
-            <span className="text-slate-200">{counts.completed}/{chunks.length} completed</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums text-[var(--tf-text-secondary)]">
+            <span className="text-[var(--tf-text)] font-medium">{counts.completed}/{chunks.length} completed</span>
             <span aria-hidden="true">·</span>
-            <span className="text-cyan-300">{counts.active} active</span>
+            <span className="text-blue-600 dark:text-blue-400">{counts.active} active</span>
             <span aria-hidden="true">·</span>
             <span>{counts.pending} pending</span>
             <span aria-hidden="true">·</span>
-            <span className="text-amber-300">{counts.retrying} retrying</span>
+            <span className="text-amber-600 dark:text-amber-400">{counts.retrying} retrying</span>
             <span aria-hidden="true">·</span>
-            <span className="text-red-400">{counts.failed} failed</span>
+            <span className="text-red-600 dark:text-red-400">{counts.failed} failed</span>
           </div>
         </div>
 
@@ -77,7 +77,7 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'ALL' | ChunkStatus)}
             aria-label="Filter chunks by status"
-            className="px-2.5 py-1.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-cyan-400"
+            className="px-2.5 py-1.5 tf-input rounded-lg text-xs"
           >
             <option value="ALL">All Statuses</option>
             <option value="DOWNLOADING">DOWNLOADING</option>
@@ -94,7 +94,7 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as 'id' | 'status' | 'progress' | 'speed')}
             aria-label="Sort chunks"
-            className="px-2.5 py-1.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-xs text-slate-200 focus:outline-none focus:border-cyan-400"
+            className="px-2.5 py-1.5 tf-input rounded-lg text-xs"
           >
             <option value="id">Sort: Chunk ID</option>
             <option value="status">Sort: Status</option>
@@ -106,7 +106,7 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
             <button
               type="button"
               onClick={onRetryFailedChunks}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[#152544] border border-cyan-500/40 text-xs text-cyan-300 rounded-lg hover:bg-[#1C3159] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--tf-accent-soft)] border border-[var(--tf-accent)] text-xs font-medium text-[var(--tf-accent-text)] rounded-lg whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Retry Failed Chunks</span>
@@ -116,32 +116,43 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
       </div>
 
       {chunks.length > 0 && (
-        <div className="p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E] space-y-1.5">
-          <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+        <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--tf-text-secondary)]">
             <span>Per-Chunk Activity Map ({chunks.length} segments)</span>
-            <span>Green: Done · Cyan: Active · Amber: Retry/Paused · Red: Failed</span>
+            <span>Green: Done · Blue: Active · Amber: Retry/Paused · Red: Failed</span>
           </div>
-          <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${Math.min(chunks.length, 32)}, minmax(0, 1fr))` }}>
+          <div
+            className="grid gap-1"
+            style={{ gridTemplateColumns: `repeat(${Math.min(chunks.length, 32)}, minmax(0, 1fr))` }}
+          >
             {chunks.map((c) => {
               const size = c.end_byte >= c.start_byte ? c.end_byte - c.start_byte + 1 : 0;
-              const cpct = size > 0 ? Math.min(100, Math.round((c.downloaded_bytes / size) * 100)) : c.status === 'COMPLETED' ? 100 : 0;
+              const cpct =
+                size > 0
+                  ? Math.min(100, Math.round((c.downloaded_bytes / size) * 100))
+                  : c.status === 'COMPLETED'
+                    ? 100
+                    : 0;
               const fill =
                 c.status === 'COMPLETED'
                   ? 'bg-emerald-500'
                   : c.status === 'FAILED'
                     ? 'bg-red-500'
                     : c.status === 'RETRYING' || c.status === 'PAUSED'
-                      ? 'bg-amber-400'
+                      ? 'bg-amber-500'
                       : c.status === 'DOWNLOADING' || c.status === 'CONNECTING'
-                        ? 'bg-cyan-400'
-                        : 'bg-slate-600';
+                        ? 'bg-[var(--tf-accent)]'
+                        : 'bg-gray-300 dark:bg-gray-600';
               return (
                 <div
                   key={c.chunk_index}
                   title={`Chunk #${c.chunk_index + 1} (${c.status}) · ${cpct}% · ${c.start_byte}-${c.end_byte}`}
-                  className="h-2.5 bg-[#101A30] rounded-sm overflow-hidden"
+                  className="h-2.5 bg-gray-200 dark:bg-gray-700 rounded-sm overflow-hidden"
                 >
-                  <div className={`h-full ${fill}`} style={{ width: `${Math.max(cpct, c.status === 'CONNECTING' ? 20 : 0)}%` }} />
+                  <div
+                    className={`h-full ${fill}`}
+                    style={{ width: `${Math.max(cpct, c.status === 'CONNECTING' ? 20 : 0)}%` }}
+                  />
                 </div>
               );
             })}
@@ -150,15 +161,15 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
       )}
 
       {chunks.length === 0 ? (
-        <div className="p-4 rounded-lg bg-[#070D1A] border border-[#1E2E4E] text-xs text-slate-400">
+        <div className="p-4 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] text-xs text-[var(--tf-text-secondary)]">
           Chunk byte ranges will populate as soon as the transfer engine probes origin headers and allocates segments.
         </div>
       ) : visibleChunks.length === 0 ? (
-        <div className="p-4 rounded-lg bg-[#070D1A] border border-[#1E2E4E] text-xs text-slate-400">
+        <div className="p-4 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] text-xs text-[var(--tf-text-secondary)]">
           No chunks match the selected status filter.
         </div>
       ) : (
-        <div className="bg-[#070D1A] border border-[#1E2E4E] rounded-lg divide-y divide-[#1E2E4E] max-h-80 overflow-y-auto">
+        <div className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-lg divide-y divide-[var(--tf-border)] max-h-80 overflow-y-auto">
           {visibleChunks.map((chunk) => {
             const assignedSize = chunk.end_byte >= chunk.start_byte ? chunk.end_byte - chunk.start_byte + 1 : 0;
             const pct =
@@ -178,11 +189,11 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
                     className="flex items-center gap-2 text-left min-w-0"
                   >
                     {isExpanded ? (
-                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <ChevronDown className="w-3.5 h-3.5 text-[var(--tf-text-secondary)] shrink-0" />
                     ) : (
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--tf-text-secondary)] shrink-0" />
                     )}
-                    <span className="font-mono text-slate-100 font-medium">
+                    <span className="font-mono text-[var(--tf-text)] font-medium">
                       #{chunk.chunk_index + 1} · {chunk.chunk_id || `chunk_${chunk.chunk_index}`}
                     </span>
                     <span className={`font-mono font-semibold ${CHUNK_STATUS_STYLES[chunk.status]}`}>
@@ -190,14 +201,16 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
                     </span>
                   </button>
 
-                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-slate-300">
-                    <span>{formatBytes(chunk.downloaded_bytes)} / {assignedSize > 0 ? formatBytes(assignedSize) : 'Stream'}</span>
-                    <span className="text-cyan-300">{formatSpeed(chunk.speed_bps)}</span>
-                    <span>{pct}%</span>
+                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[var(--tf-text-secondary)]">
+                    <span>
+                      {formatBytes(chunk.downloaded_bytes)} / {assignedSize > 0 ? formatBytes(assignedSize) : 'Stream'}
+                    </span>
+                    <span className="text-[var(--tf-accent)] font-medium">{formatSpeed(chunk.speed_bps)}</span>
+                    <span className="text-[var(--tf-text)]">{pct}%</span>
                   </div>
                 </div>
 
-                <div className="h-1.5 w-full bg-[#101A30] rounded-full overflow-hidden">
+                <div className="h-1.5 w-full bg-gray-200 dark:bg-gray-700 rounded-full overflow-hidden">
                   <div
                     className={`h-full transition-all duration-150 ${
                       chunk.status === 'COMPLETED'
@@ -205,24 +218,26 @@ export function ChunkMonitorPanel({ chunks, onRetryFailedChunks }: ChunkMonitorP
                         : chunk.status === 'FAILED'
                           ? 'bg-red-500'
                           : chunk.status === 'RETRYING'
-                            ? 'bg-amber-400'
-                            : 'bg-cyan-400'
+                            ? 'bg-amber-500'
+                            : 'bg-[var(--tf-accent)]'
                     }`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
 
                 {isExpanded && (
-                  <div className="pt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono text-slate-400">
+                  <div className="pt-1.5 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono text-[var(--tf-text-secondary)]">
                     <div>Start: {chunk.start_byte.toLocaleString()}</div>
                     <div>End: {chunk.end_byte.toLocaleString()}</div>
                     <div>Conn: {chunk.connection_id || 'Unassigned'}</div>
-                    <div>HTTP: {chunk.http_status ?? '—'} · Retries: {chunk.retry_count}</div>
+                    <div>
+                      HTTP: {chunk.http_status ?? '—'} · Retries: {chunk.retry_count}
+                    </div>
                     <div className="col-span-2 sm:col-span-4">
                       Last activity: {formatTimestamp(chunk.updated_at)}
                     </div>
                     {chunk.last_error && (
-                      <div className="col-span-2 sm:col-span-4 text-red-300">
+                      <div className="col-span-2 sm:col-span-4 text-red-600 dark:text-red-400">
                         Last error: {chunk.last_error}
                       </div>
                     )}

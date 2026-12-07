@@ -1,17 +1,45 @@
 import React, { useState } from 'react';
-import { CheckCircle2 } from 'lucide-react';
+import { CheckCircle2, Monitor, Moon, Sun } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
-import type { AppSettings } from '../types/turbofetch';
+import { useTheme } from '../theme/ThemeProvider';
+import type { AppSettings, ThemeMode } from '../types/turbofetch';
 
 interface ApplicationSettingsScreenProps {
   settings: AppSettings;
   onUpdated: (settings: AppSettings) => void;
 }
 
+const THEME_MODES: Array<{
+  id: ThemeMode;
+  title: string;
+  description: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  {
+    id: 'light',
+    title: 'Light',
+    description: 'Clean white workspace with high-contrast dark slate typography.',
+    Icon: Sun,
+  },
+  {
+    id: 'dark',
+    title: 'Dark',
+    description: 'Low-glare charcoal surface palette with clear blue accents.',
+    Icon: Moon,
+  },
+  {
+    id: 'system',
+    title: 'System',
+    description: 'Follows your operating system light or dark appearance automatically.',
+    Icon: Monitor,
+  },
+];
+
 export function ApplicationSettingsScreen({
   settings,
   onUpdated,
 }: ApplicationSettingsScreenProps) {
+  const { mode, resolvedTheme, setMode } = useTheme();
   const [defaultDir, setDefaultDir] = useState(settings.default_download_dir);
   const [verifySha256, setVerifySha256] = useState(Boolean(settings.verify_sha256));
   const [detectDuplicates, setDetectDuplicates] = useState(Boolean(settings.detect_duplicates));
@@ -35,6 +63,7 @@ export function ApplicationSettingsScreen({
         schedule_enabled: scheduleEnabled,
         schedule_start_hhmm: scheduleStart,
         schedule_end_hhmm: scheduleEnd,
+        theme_mode: mode,
       });
       onUpdated(res.settings);
       setSaved(true);
@@ -46,12 +75,64 @@ export function ApplicationSettingsScreen({
 
   return (
     <div className="max-w-4xl space-y-6">
+      {/* Appearance & Theme Selector */}
+      <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--tf-text)]">Appearance & Theme</h2>
+            <p className="text-xs text-[var(--tf-text-secondary)] mt-0.5">
+              Changes apply immediately and persist locally as well as in synced server preferences.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-[var(--tf-text-secondary)]">
+            Active render: {resolvedTheme === 'dark' ? 'Dark' : 'Light'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" role="radiogroup" aria-label="Appearance mode">
+          {THEME_MODES.map(({ id, title, description, Icon }) => {
+            const selected = mode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => setMode(id)}
+                className={`text-left p-4 rounded-xl border transition-colors ${
+                  selected
+                    ? 'border-[var(--tf-accent)] bg-[var(--tf-accent-soft)]'
+                    : 'border-[var(--tf-border)] bg-[var(--tf-bg-secondary)] hover:bg-[var(--tf-surface-hover)]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Icon
+                      className={`w-4 h-4 ${
+                        selected ? 'text-[var(--tf-accent)]' : 'text-[var(--tf-text-secondary)]'
+                      }`}
+                    />
+                    <span className="text-sm font-semibold text-[var(--tf-text)]">{title}</span>
+                  </div>
+                  {selected && (
+                    <span className="w-2 h-2 rounded-full bg-[var(--tf-accent)]" aria-hidden="true" />
+                  )}
+                </div>
+                <p className="mt-2 text-xs text-[var(--tf-text-secondary)] leading-relaxed">
+                  {description}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       <form
         onSubmit={handleSave}
-        className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-6 space-y-6"
+        className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-6"
       >
         <div className="space-y-2">
-          <label htmlFor="as-dir" className="block text-sm font-medium text-slate-200">
+          <label htmlFor="as-dir" className="block text-sm font-medium text-[var(--tf-text)]">
             Default Download Directory
           </label>
           <input
@@ -59,47 +140,47 @@ export function ApplicationSettingsScreen({
             type="text"
             value={defaultDir}
             onChange={(e) => setDefaultDir(e.target.value)}
-            className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono text-slate-100 focus:outline-none focus:border-cyan-400"
+            className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono"
           />
         </div>
 
-        <div className="space-y-3 pt-2 border-t border-[#1E2E4E]">
-          <label className="flex items-center gap-3 text-sm text-slate-200 cursor-pointer">
+        <div className="space-y-3 pt-2 border-t border-[var(--tf-border)]">
+          <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
             <input
               type="checkbox"
               checked={verifySha256}
               onChange={(e) => setVerifySha256(e.target.checked)}
-              className="w-4 h-4 accent-cyan-400 rounded"
+              className="w-4 h-4 accent-[var(--tf-accent)] rounded"
             />
             <span>Compute SHA-256 digest upon completion and enforce expected checksum validation</span>
           </label>
 
-          <label className="flex items-center gap-3 text-sm text-slate-200 cursor-pointer">
+          <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
             <input
               type="checkbox"
               checked={detectDuplicates}
               onChange={(e) => setDetectDuplicates(e.target.checked)}
-              className="w-4 h-4 accent-cyan-400 rounded"
+              className="w-4 h-4 accent-[var(--tf-accent)] rounded"
             />
             <span>Detect duplicate URLs across queued and active transfers</span>
           </label>
 
-          <label className="flex items-center gap-3 text-sm text-slate-200 cursor-pointer">
+          <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
             <input
               type="checkbox"
               checked={ffmpegEnabled}
               onChange={(e) => setFfmpegEnabled(e.target.checked)}
-              className="w-4 h-4 accent-cyan-400 rounded"
+              className="w-4 h-4 accent-[var(--tf-accent)] rounded"
             />
             <span>Enable FFmpeg remuxing for non-DRM HLS (.m3u8) and DASH (.mpd) streams in native engine</span>
           </label>
 
-          <label className="flex items-center gap-3 text-sm text-slate-200 cursor-pointer">
+          <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
             <input
               type="checkbox"
               checked={scheduleEnabled}
               onChange={(e) => setScheduleEnabled(e.target.checked)}
-              className="w-4 h-4 accent-cyan-400 rounded"
+              className="w-4 h-4 accent-[var(--tf-accent)] rounded"
             />
             <span>Enable off-peak download scheduling window</span>
           </label>
@@ -108,7 +189,7 @@ export function ApplicationSettingsScreen({
         {scheduleEnabled && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
             <div className="space-y-1.5">
-              <label htmlFor="as-start" className="block text-xs text-slate-400">
+              <label htmlFor="as-start" className="block text-xs text-[var(--tf-text-secondary)]">
                 Window Start (24h)
               </label>
               <input
@@ -116,11 +197,11 @@ export function ApplicationSettingsScreen({
                 type="time"
                 value={scheduleStart}
                 onChange={(e) => setScheduleStart(e.target.value)}
-                className="w-full px-3.5 py-2 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono text-slate-100"
+                className="w-full px-3.5 py-2 tf-input rounded-lg text-sm font-mono"
               />
             </div>
             <div className="space-y-1.5">
-              <label htmlFor="as-end" className="block text-xs text-slate-400">
+              <label htmlFor="as-end" className="block text-xs text-[var(--tf-text-secondary)]">
                 Window End (24h)
               </label>
               <input
@@ -128,14 +209,14 @@ export function ApplicationSettingsScreen({
                 type="time"
                 value={scheduleEnd}
                 onChange={(e) => setScheduleEnd(e.target.value)}
-                className="w-full px-3.5 py-2 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono text-slate-100"
+                className="w-full px-3.5 py-2 tf-input rounded-lg text-sm font-mono"
               />
             </div>
           </div>
         )}
 
-        <div className="flex items-center justify-between pt-4 border-t border-[#1E2E4E]">
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
+        <div className="flex items-center justify-between pt-4 border-t border-[var(--tf-border)]">
+          <div className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
             {saved && (
               <>
                 <CheckCircle2 className="w-4 h-4" />
@@ -146,26 +227,28 @@ export function ApplicationSettingsScreen({
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            className="px-5 py-2.5 bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
           >
             {saving ? 'Saving...' : 'Save Application Settings'}
           </button>
         </div>
       </form>
 
-      <section className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-6 space-y-3">
-        <h2 className="font-display text-base font-semibold text-slate-100">
+      <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-3">
+        <h2 className="text-base font-semibold text-[var(--tf-text)]">
           Implementation Scope & Platform Boundaries
         </h2>
-        <div className="text-xs text-slate-300 space-y-2 leading-relaxed">
+        <div className="text-xs text-[var(--tf-text-secondary)] space-y-2 leading-relaxed">
           <p>
-            <strong className="text-cyan-300">Implemented in Live Web Control Plane:</strong> SQLite-backed job queue, SSRF-protected URL validation, WebSocket live synchronization, device token pairing, profile persistence, and real single-stream browser transfer fallback.
+            <strong className="text-[var(--tf-accent)]">Implemented in Live Web Control Plane:</strong> SQLite-backed job queue, SSRF-protected URL validation, WebSocket live synchronization, device token pairing, profile & theme persistence, and real single-stream browser transfer fallback.
           </p>
           <p>
-            <strong className="text-cyan-300">Implemented in Python Engine & Server Modules:</strong> Adaptive 4–64 / 4–16 HTTP Range controller, Content-Range validator, ETag/Last-Modified chunk invalidation, atomic SQLite chunk storage, localhost IPC bridge, and FastAPI Instabox.sh backend foundation.
+            <strong className="text-[var(--tf-accent)]">Implemented in Python Engine & Server Modules:</strong> Adaptive 4–64 / 4–16 HTTP Range controller, Content-Range validator, ETag/Last-Modified chunk invalidation, atomic SQLite chunk storage, localhost IPC bridge, and FastAPI Instabox.sh backend foundation.
           </p>
           <p>
-            <strong className="text-amber-300">Native Client Scaffolds (Next Build Phase):</strong> Flutter Windows Desktop file picker & child process launcher and Android Kotlin ForegroundService / WorkManager channels live in <code className="text-slate-200">clients/desktop</code> and <code className="text-slate-200">clients/mobile</code> for native SDK compilation.
+            <strong className="text-amber-600 dark:text-amber-400">Native Client Scaffolds:</strong> Flutter Windows Desktop file picker & child process launcher and Android Kotlin ForegroundService / WorkManager channels live in{' '}
+            <code className="text-[var(--tf-text)]">clients/desktop</code> and{' '}
+            <code className="text-[var(--tf-text)]">clients/mobile</code> for native SDK compilation.
           </p>
         </div>
       </section>

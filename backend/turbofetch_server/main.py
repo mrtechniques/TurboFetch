@@ -263,6 +263,7 @@ class UpdateUserSettingsRequest(BaseModel):
     connection_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=120)
     speed_limit_kbps: Optional[int] = Field(default=None, ge=0)
     auto_adjust_connections: Optional[bool] = None
+    theme_mode: Optional[Literal["light", "dark", "system"]] = None
 
 
 @app.get("/api/v1/settings")
@@ -284,6 +285,7 @@ def get_user_settings(
         "connection_timeout_seconds": user.connection_timeout_seconds,
         "speed_limit_kbps": user.speed_limit_kbps,
         "auto_adjust_connections": user.auto_adjust_connections,
+        "theme_mode": user.theme_mode,
     }
 
 

@@ -810,6 +810,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       manual_chunk_size_kb: clampInt(req.body?.manual_chunk_size_kb, 64, 65536, Number(current.manual_chunk_size_kb || 1024)),
       connection_timeout_seconds: clampInt(req.body?.connection_timeout_seconds, 5, 120, Number(current.connection_timeout_seconds || 15)),
       auto_adjust_connections: typeof req.body?.auto_adjust_connections === 'boolean' ? (req.body.auto_adjust_connections ? 1 : 0) : current.auto_adjust_connections,
+      theme_mode:
+        req.body?.theme_mode === 'dark' || req.body?.theme_mode === 'system' || req.body?.theme_mode === 'light'
+          ? req.body.theme_mode
+          : (current.theme_mode || 'light'),
       updated_at: new Date().toISOString(),
     };
 
@@ -836,6 +840,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         manual_chunk_size_kb = @manual_chunk_size_kb,
         connection_timeout_seconds = @connection_timeout_seconds,
         auto_adjust_connections = @auto_adjust_connections,
+        theme_mode = @theme_mode,
         updated_at = @updated_at
       WHERE id = 1
     `).run(next);

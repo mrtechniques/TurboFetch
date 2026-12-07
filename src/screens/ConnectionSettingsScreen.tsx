@@ -83,17 +83,23 @@ export function ConnectionSettingsScreen({
 
   return (
     <div className="max-w-4xl space-y-6">
-      <section className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
-          <h2 className="font-display text-base font-semibold text-slate-100">
+          <h2 className="text-base font-semibold text-[var(--tf-text)]">
             Local Python Engine IPC Bridge
           </h2>
-          <p className="text-xs text-slate-400">
-            Run <code className="text-cyan-300">python3 -m turbofetch_core.ipc_server</code> locally on your device to enable native 1–64 connection Range transfers.
+          <p className="text-xs text-[var(--tf-text-secondary)]">
+            Run <code className="text-[var(--tf-accent)]">python3 -m turbofetch_core.ipc_server</code> locally on your device to enable native 1–64 connection Range transfers.
           </p>
-          <div className="text-xs font-mono pt-1">
+          <div className="text-xs font-mono pt-1 text-[var(--tf-text-secondary)]">
             Status:{' '}
-            <span className={localEngineHealth.reachable ? 'text-emerald-400' : 'text-amber-300'}>
+            <span
+              className={
+                localEngineHealth.reachable
+                  ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                  : 'text-amber-600 dark:text-amber-400 font-medium'
+              }
+            >
               {localEngineHealth.reachable
                 ? `Connected (${localEngineHealth.engine || 'turbofetch-core'})`
                 : 'Not reachable on loopback'}
@@ -104,7 +110,7 @@ export function ConnectionSettingsScreen({
           type="button"
           onClick={handleTestEngine}
           disabled={testing}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[#152544] hover:bg-[#1B3057] border border-[#253B66] text-cyan-300 text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--tf-bg-secondary)] hover:bg-[var(--tf-surface-hover)] border border-[var(--tf-border)] text-[var(--tf-accent)] text-xs font-medium rounded-lg whitespace-nowrap shrink-0"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${testing ? 'animate-spin' : ''}`} />
           <span>{testing ? 'Probing...' : 'Test Local Engine'}</span>
@@ -113,13 +119,13 @@ export function ConnectionSettingsScreen({
 
       <form
         onSubmit={handleSave}
-        className="bg-[#101A30] border border-[#1E2E4E] rounded-xl p-6 space-y-6"
+        className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-6"
       >
         <DownloadConfigurationPanel value={config} onChange={setConfig} />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
           <div className="space-y-2">
-            <label htmlFor="cs-delay" className="block text-sm font-medium text-slate-200">
+            <label htmlFor="cs-delay" className="block text-sm font-medium text-[var(--tf-text)]">
               Base Retry Backoff Delay (sec)
             </label>
             <input
@@ -129,12 +135,12 @@ export function ConnectionSettingsScreen({
               max={120}
               value={retryDelay}
               onChange={(e) => setRetryDelay(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono tabular-nums text-slate-100 focus:outline-none focus:border-cyan-400"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono tabular-nums"
             />
           </div>
 
           <div className="space-y-2">
-            <label htmlFor="cs-local" className="block text-sm font-medium text-slate-200">
+            <label htmlFor="cs-local" className="block text-sm font-medium text-[var(--tf-text)]">
               Local Engine Loopback Endpoint
             </label>
             <input
@@ -142,12 +148,12 @@ export function ConnectionSettingsScreen({
               type="url"
               value={localEngineUrl}
               onChange={(e) => setLocalEngineUrl(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono text-slate-100 focus:outline-none focus:border-cyan-400"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono"
             />
           </div>
 
           <div className="space-y-2">
-            <label htmlFor="cs-central" className="block text-sm font-medium text-slate-200">
+            <label htmlFor="cs-central" className="block text-sm font-medium text-[var(--tf-text)]">
               Central Sync Server (Instabox.sh VPS)
             </label>
             <input
@@ -155,23 +161,23 @@ export function ConnectionSettingsScreen({
               type="url"
               value={centralServerUrl}
               onChange={(e) => setCentralServerUrl(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-[#070D1A] border border-[#1E2E4E] rounded-lg text-sm font-mono text-slate-100 focus:outline-none focus:border-cyan-400"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono"
             />
           </div>
         </div>
 
-        <label className="flex items-center gap-3 text-sm text-slate-200 cursor-pointer">
+        <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
           <input
             type="checkbox"
             checked={autoRetry}
             onChange={(e) => setAutoRetry(e.target.checked)}
-            className="w-4 h-4 accent-cyan-400 rounded"
+            className="w-4 h-4 accent-[var(--tf-accent)] rounded"
           />
           <span>Automatically retry interrupted chunks and honor HTTP 429/503 Retry-After headers</span>
         </label>
 
-        <div className="flex items-center justify-between pt-4 border-t border-[#1E2E4E]">
-          <div className="text-xs text-emerald-400 flex items-center gap-1.5">
+        <div className="flex items-center justify-between pt-4 border-t border-[var(--tf-border)]">
+          <div className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
             {savedNotice && (
               <>
                 <CheckCircle2 className="w-4 h-4" />
@@ -182,7 +188,7 @@ export function ConnectionSettingsScreen({
           <button
             type="submit"
             disabled={saving}
-            className="px-5 py-2.5 bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
+            className="px-5 py-2.5 bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap"
           >
             {saving ? 'Saving...' : 'Save Connection Settings'}
           </button>

@@ -42,6 +42,7 @@ export function initDatabase(): void {
       manual_chunk_size_kb INTEGER NOT NULL DEFAULT 1024,
       connection_timeout_seconds INTEGER NOT NULL DEFAULT 15,
       auto_adjust_connections INTEGER NOT NULL DEFAULT 1,
+      theme_mode TEXT NOT NULL DEFAULT 'light',
       updated_at TEXT NOT NULL
     );
 
@@ -238,6 +239,7 @@ export function initDatabase(): void {
   ensureColumn('app_settings', 'manual_chunk_size_kb', 'INTEGER NOT NULL DEFAULT 1024');
   ensureColumn('app_settings', 'connection_timeout_seconds', 'INTEGER NOT NULL DEFAULT 15');
   ensureColumn('app_settings', 'auto_adjust_connections', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'theme_mode', "TEXT NOT NULL DEFAULT 'light'");
 
   ensureColumn('download_jobs', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
   ensureColumn('download_jobs', 'requested_chunks', 'INTEGER NOT NULL DEFAULT 8');
