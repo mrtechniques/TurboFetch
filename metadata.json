@@ -1,0 +1,6 @@
+{
+  "name": "TURBOFETCH",
+  "description": "High-Speed Cross-Platform Download Manager — Download Faster. Go Further.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,69 @@
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy.orm import declarative_base, relationship, sessionmaker
+
+DATABASE_URL = os.environ.get("DATABASE_URL", "sqlite:///./turbofetch_server.db")
+
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+engine = create_engine(DATABASE_URL, connect_args=connect_args, future=True)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
+Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class UserModel(Base):
+    __tablename__ = "users"
+
+    id = Column(String(64), primary_key=True)
+    email = Column(String(255), unique=True, nullable=False, index=True)
+    password_hash = Column(String(255), nullable=False)
+    default_profile = Column(String(32), nullable=False, default="max_speed")
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    devices = relationship("DeviceModel", back_populates="user", cascade="all, delete-orphan")
+
+
+class DeviceModel(Base):
+    __tablename__ = "devices"
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(120), nullable=False)
+    platform = Column(String(32), nullable=False)  # windows | android | web
+    token_hash = Column(String(128), nullable=False, unique=True)
+    engine_version = Column(String(32), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    user = relationship("UserModel", back_populates="devices")
+
+
+class DownloadJobModel(Base):
+    __tablename__ = "download_jobs"
+
+    id = Column(String(64), primary_key=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_id = Column(String(64), ForeignKey("devices.id", ondelete="SET NULL"), nullable=True, index=True)
+    url = Column(Text, nullable=False)
+    filename = Column(String(255), nullable=False)
+    destination_dir = Column(Text, nullable=False)
+    profile = Column(String(32), nullable=False, default="max_speed")
+    status = Column(String(32), nullable=False, default="queued")
+    total_bytes = Column(Integer, nullable=True)
+    downloaded_bytes = Column(Integer, nullable=False, default=0)
+    supports_ranges = Column(Boolean, nullable=False, default=False)
+    etag = Column(String(255), nullable=True)
+    last_modified = Column(String(255), nullable=True)
+    sha256 = Column(String(64), nullable=True)
+    queue_order = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+def init_db() -> None:
+    Base.metadata.create_all(bind=engine)

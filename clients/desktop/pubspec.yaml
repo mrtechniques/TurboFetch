@@ -1,0 +1,19 @@
+name: turbofetch_desktop
+description: TurboFetch Windows Desktop Flutter shell communicating with local Python turbofetch_core IPC engine.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  web_socket_channel: ^3.0.1
+  file_selector: ^1.0.3
+  path_provider: ^2.1.4
+  local_notifier: ^0.1.6
+
+flutter:
+  uses-material-design: true
