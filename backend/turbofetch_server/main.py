@@ -252,6 +252,57 @@ async def sync_job_state(
     return {"id": job.id, "status": job.status}
 
 
+class UpdateUserSettingsRequest(BaseModel):
+    default_profile: Optional[Literal["max_speed", "balanced"]] = None
+    chunk_mode: Optional[Literal["automatic", "manual"]] = None
+    manual_chunk_count: Optional[int] = Field(default=None, ge=1, le=64)
+    chunk_size_mode: Optional[Literal["automatic", "manual"]] = None
+    manual_chunk_size_kb: Optional[int] = Field(default=None, ge=64, le=65536)
+    max_concurrent_downloads: Optional[int] = Field(default=None, ge=1, le=12)
+    max_retries: Optional[int] = Field(default=None, ge=0, le=20)
+    connection_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=120)
+    speed_limit_kbps: Optional[int] = Field(default=None, ge=0)
+    auto_adjust_connections: Optional[bool] = None
+
+
+@app.get("/api/v1/settings")
+def get_user_settings(
+    device: DeviceModel = Depends(authenticate_device),
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.query(UserModel).filter(UserModel.id == device.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {
+        "default_profile": user.default_profile,
+        "chunk_mode": user.chunk_mode,
+        "manual_chunk_count": user.manual_chunk_count,
+        "chunk_size_mode": user.chunk_size_mode,
+        "manual_chunk_size_kb": user.manual_chunk_size_kb,
+        "max_concurrent_downloads": user.max_concurrent_downloads,
+        "max_retries": user.max_retries,
+        "connection_timeout_seconds": user.connection_timeout_seconds,
+        "speed_limit_kbps": user.speed_limit_kbps,
+        "auto_adjust_connections": user.auto_adjust_connections,
+    }
+
+
+@app.patch("/api/v1/settings")
+async def update_user_settings(
+    payload: UpdateUserSettingsRequest,
+    device: DeviceModel = Depends(authenticate_device),
+    db: Session = Depends(get_db),
+) -> dict:
+    user = db.query(UserModel).filter(UserModel.id == device.user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    for field_name, field_val in payload.model_dump(exclude_none=True).items():
+        setattr(user, field_name, field_val)
+    db.commit()
+    await ws_manager.broadcast({"event": "settings.updated", "user_id": user.id})
+    return get_user_settings(device=device, db=db)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket) -> None:
     await ws_manager.connect(ws)

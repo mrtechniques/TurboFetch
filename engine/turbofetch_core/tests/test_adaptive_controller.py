@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from turbofetch_core.adaptive_controller import AdaptiveConnectionController
+from turbofetch_core.adaptive_controller import AdaptiveConnectionController, TelemetrySample
 from turbofetch_core.downloader import TurboFetchEngine
 from turbofetch_core.local_state import LocalStateStore
 from turbofetch_core.models import (
@@ -218,6 +218,46 @@ class TestAdaptiveControllerAndMonitoring(unittest.TestCase):
             self.assertEqual(report.actual_size, len(payload))
             self.assertEqual(report.verification_status, "local_checksum_only")
             self.assertTrue(target.exists())
+
+    def test_throttling_and_resource_pressure_reduces_connections(self) -> None:
+        ctrl = AdaptiveConnectionController(
+            DownloadProfile.MAX_SPEED,
+            chunk_mode=ChunkMode.AUTOMATIC,
+            auto_adjust=True,
+        )
+        ctrl.resolve_initial_plan(supports_ranges=True, content_length=100 * 1024 * 1024)
+        self.assertEqual(ctrl.current_connections, 8)
+
+        reduced, delay = ctrl.evaluate_telemetry(
+            TelemetrySample(
+                timestamp=1000.0,
+                total_throughput_bps=5_000_000.0,
+                active_connections=8,
+                avg_rtt_ms=90.0,
+                rate_limited_429=True,
+                retry_after_seconds=7.0,
+            ),
+            supports_ranges=True,
+            content_length=100 * 1024 * 1024,
+        )
+        self.assertLess(reduced, 8)
+        self.assertEqual(delay, 7.0)
+        self.assertIsNotNone(ctrl.last_constraint_notice)
+
+        capped, _ = ctrl.evaluate_telemetry(
+            TelemetrySample(
+                timestamp=1020.0,
+                total_throughput_bps=5_000_000.0,
+                active_connections=reduced,
+                avg_rtt_ms=90.0,
+                cpu_percent=96.0,
+                memory_percent=91.0,
+            ),
+            supports_ranges=True,
+            content_length=100 * 1024 * 1024,
+        )
+        self.assertLessEqual(capped, reduced)
+        self.assertIn("CPU/memory", ctrl.last_constraint_notice or "")
 
 
 if __name__ == "__main__":

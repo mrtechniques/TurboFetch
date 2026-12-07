@@ -4,10 +4,19 @@ import type { ChunkMode, ChunkSizeMode, DownloadConfigValues, DownloadProfileId 
 
 const MANUAL_PRESETS = [1, 2, 4, 8, 16, 32, 48, 64] as const;
 
+interface DownloadConfigurationLiveMetrics {
+  activeConnections: number;
+  effectiveChunks: number;
+  completedChunks: number;
+  totalChunks: number;
+  fileProgressPercent: number;
+}
+
 interface DownloadConfigurationPanelProps {
   value: DownloadConfigValues;
   onChange: (next: DownloadConfigValues) => void;
   constraintNotice?: string | null;
+  liveMetrics?: DownloadConfigurationLiveMetrics;
   isActiveTransfer?: boolean;
   hideMaxConcurrent?: boolean;
   compact?: boolean;
@@ -17,6 +26,7 @@ export function DownloadConfigurationPanel({
   value,
   onChange,
   constraintNotice,
+  liveMetrics,
   isActiveTransfer = false,
   hideMaxConcurrent = false,
   compact = false,
@@ -49,6 +59,29 @@ export function DownloadConfigurationPanel({
             : `Manual · ${value.requested_chunks} connections`}
         </span>
       </div>
+
+      {liveMetrics && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums p-3 rounded-lg bg-[#070D1A] border border-[#1E2E4E]">
+          <div>
+            <div className="text-slate-500">Current Chunks</div>
+            <div className="text-slate-100 mt-0.5">{liveMetrics.effectiveChunks} allocated</div>
+          </div>
+          <div>
+            <div className="text-slate-500">Active Connections</div>
+            <div className="text-cyan-300 mt-0.5">{liveMetrics.activeConnections} running</div>
+          </div>
+          <div>
+            <div className="text-slate-500">Chunk Progress</div>
+            <div className="text-slate-100 mt-0.5">
+              {liveMetrics.completedChunks}/{liveMetrics.totalChunks} done
+            </div>
+          </div>
+          <div>
+            <div className="text-slate-500">Total File Progress</div>
+            <div className="text-emerald-400 mt-0.5">{liveMetrics.fileProgressPercent}%</div>
+          </div>
+        </div>
+      )}
 
       {isActiveTransfer && (
         <div className="p-3 rounded-lg bg-[#070D1A] border border-cyan-500/30 text-xs text-cyan-200 flex items-start gap-2">

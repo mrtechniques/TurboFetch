@@ -60,6 +60,13 @@ export function ConnectionSettingsScreen({
         central_server_url: centralServerUrl,
       });
       onUpdated(res.settings);
+      if (localEngineHealth.reachable) {
+        await fetch(`${localEngineUrl.replace(/\/$/, '')}/settings`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ max_concurrent_downloads: config.max_concurrent_downloads }),
+        }).catch(() => {});
+      }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2000);
     } finally {

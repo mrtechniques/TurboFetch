@@ -163,6 +163,17 @@ class LocalIPCServer:
                 await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)})
                 return
 
+            if path == "/settings" and method == "PATCH":
+                payload = json.loads(body_raw.decode("utf-8") or "{}")
+                if "max_concurrent_downloads" in payload:
+                    self.engine.set_max_concurrent_downloads(int(payload["max_concurrent_downloads"]))
+                await self._send_json(
+                    writer,
+                    HTTPStatus.OK,
+                    {"max_concurrent_downloads": self.engine.max_concurrent_downloads},
+                )
+                return
+
             if path.startswith("/jobs/") and method == "PATCH":
                 segments = [s for s in path.split("/") if s]
                 if len(segments) == 3 and segments[2] == "config":

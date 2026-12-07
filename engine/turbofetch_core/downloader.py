@@ -60,18 +60,40 @@ class TurboFetchEngine:
         state_store: LocalStateStore,
         on_progress: Optional[ProgressCallback] = None,
         on_chunk_event: Optional[ChunkEventCallback] = None,
+        max_concurrent_downloads: int = 3,
     ) -> None:
         self.state = state_store
         self.on_progress = on_progress
         self.on_chunk_event = on_chunk_event
+        self.max_concurrent_downloads = max(1, min(12, max_concurrent_downloads))
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
         self._active_jobs: dict[str, DownloadJob] = {}
         self._trackers: dict[str, SpeedTelemetryTracker] = {}
         self._pause_events: dict[str, asyncio.Event] = {}
-        self._semaphores: dict[str, asyncio.Semaphore] = {}
+        self._controllers: dict[str, AdaptiveConnectionController] = {}
+        self._slot_conditions: dict[str, asyncio.Condition] = {}
+        self._job_gate_condition = asyncio.Condition()
+        self._running_job_ids: set[str] = set()
         self._chunk_locks: dict[tuple[str, int], asyncio.Lock] = {}
         self._cancel_flags: set[str] = set()
         self._file_lock = asyncio.Lock()
+
+    def set_max_concurrent_downloads(self, limit: int) -> None:
+        self.max_concurrent_downloads = max(1, min(12, limit))
+
+    async def _acquire_job_slot(self, job_id: str) -> None:
+        async with self._job_gate_condition:
+            while len(self._running_job_ids) >= self.max_concurrent_downloads and job_id not in self._running_job_ids:
+                if job_id in self._cancel_flags:
+                    return
+                await self._job_gate_condition.wait()
+            if job_id not in self._cancel_flags:
+                self._running_job_ids.add(job_id)
+
+    async def _release_job_slot(self, job_id: str) -> None:
+        async with self._job_gate_condition:
+            self._running_job_ids.discard(job_id)
+            self._job_gate_condition.notify_all()
 
     async def probe_server(self, url: str, timeout_seconds: int = 15) -> ServerCapabilities:
         if aiohttp is None:
@@ -194,6 +216,17 @@ class TurboFetchEngine:
             connection_timeout_seconds=connection_timeout_seconds,
             auto_adjust_connections=auto_adjust_connections,
         )
+        ctrl = self._controllers.get(job_id)
+        if ctrl:
+            if chunk_mode is not None:
+                ctrl.chunk_mode = chunk_mode
+            if requested_chunks is not None:
+                ctrl.manual_chunks = max(1, min(64, requested_chunks))
+                if job.chunk_mode == ChunkMode.MANUAL and job.supports_ranges:
+                    job.effective_chunks = max(1, min(ctrl.manual_chunks, max(1, len(job.chunks))))
+            if auto_adjust_connections is not None:
+                ctrl.auto_adjust = auto_adjust_connections
+
         self.state.upsert_job(job)
         self._emit(job)
         return job
@@ -306,6 +339,13 @@ class TurboFetchEngine:
             manual_chunks=job.requested_chunks,
             auto_adjust=job.auto_adjust_connections,
         )
+        self._controllers[job.id] = controller
+        self._slot_conditions[job.id] = asyncio.Condition()
+        await self._acquire_job_slot(job.id)
+        if job.id in self._cancel_flags:
+            await self._release_job_slot(job.id)
+            return
+
         try:
             job.status = DownloadStatus.PROBING
             self.state.upsert_job(job)
@@ -365,9 +405,6 @@ class TurboFetchEngine:
                     c.chunk_id = f"{job.id}:chunk_{c.chunk_index}"
                 self.state.save_chunks(job.id, job.chunks)
 
-            semaphore = asyncio.Semaphore(max(1, job.effective_chunks))
-            self._semaphores[job.id] = semaphore
-
             job.status = DownloadStatus.DOWNLOADING
             self.state.upsert_job(job)
 
@@ -380,7 +417,7 @@ class TurboFetchEngine:
                 pending = [c for c in job.chunks if c.status != ChunkStatus.COMPLETED]
                 workers = [
                     asyncio.create_task(
-                        self._download_chunk_guarded(semaphore, session, job, chunk, part_path, controller, tracker)
+                        self._download_chunk_guarded(session, job, chunk, part_path, controller, tracker)
                     )
                     for chunk in pending
                 ]
@@ -427,10 +464,12 @@ class TurboFetchEngine:
             job.error_message = str(exc)
             self.state.upsert_job(job)
             self._emit(job, [str(exc)])
+        finally:
+            await self._release_job_slot(job.id)
+            self._controllers.pop(job.id, None)
 
     async def _download_chunk_guarded(
         self,
-        semaphore: asyncio.Semaphore,
         session: "aiohttp.ClientSession",
         job: DownloadJob,
         chunk: ChunkRecord,
@@ -439,13 +478,20 @@ class TurboFetchEngine:
         tracker: SpeedTelemetryTracker,
     ) -> None:
         chunk_lock = self._chunk_locks.setdefault((job.id, chunk.chunk_index), asyncio.Lock())
+        slot_cond = self._slot_conditions.setdefault(job.id, asyncio.Condition())
         async with chunk_lock:
-            async with semaphore:
+            async with slot_cond:
+                while job.active_connections >= max(1, job.effective_chunks):
+                    if job.id in self._cancel_flags:
+                        return
+                    await slot_cond.wait()
                 job.active_connections += 1
-                try:
-                    await self._download_chunk(session, job, chunk, part_path, controller, tracker)
-                finally:
+            try:
+                await self._download_chunk(session, job, chunk, part_path, controller, tracker)
+            finally:
+                async with slot_cond:
                     job.active_connections = max(0, job.active_connections - 1)
+                    slot_cond.notify_all()
 
     async def _download_chunk(
         self,

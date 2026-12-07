@@ -269,6 +269,13 @@ export function DownloadDetailsPanel({
           value={config}
           onChange={setConfig}
           constraintNotice={job.constraint_notice}
+          liveMetrics={{
+            activeConnections: job.active_connections,
+            effectiveChunks: job.effective_chunks,
+            completedChunks: chunks.filter((c) => c.status === 'COMPLETED').length,
+            totalChunks: chunks.length || job.effective_chunks,
+            fileProgressPercent: pct,
+          }}
           isActiveTransfer={['downloading', 'paused', 'probing'].includes(job.status)}
           hideMaxConcurrent
           compact
