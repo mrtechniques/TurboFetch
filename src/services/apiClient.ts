@@ -1,6 +1,7 @@
 import type {
   AnalyticsSummary,
   AppSettings,
+  BandwidthTelemetryRecord,
   ChunkMode,
   ChunkRecord,
   ChunkSizeMode,
@@ -8,8 +9,12 @@ import type {
   DownloadEventRecord,
   DownloadJob,
   DownloadProfileId,
+  DuplicateAction,
   ExecutionTarget,
+  FileCategory,
   HistoryRecord,
+  OrganizationHistoryRecord,
+  QueuePriority,
   SpeedSampleRecord,
 } from '../types/turbofetch';
 
@@ -21,6 +26,8 @@ export interface BootstrapPayload {
   eventsByJob: Record<string, DownloadEventRecord[]>;
   samplesByJob: Record<string, SpeedSampleRecord[]>;
   history: HistoryRecord[];
+  organizationHistory?: OrganizationHistoryRecord[];
+  bandwidthHistory?: BandwidthTelemetryRecord[];
 }
 
 export interface InspectResponse {
@@ -51,7 +58,6 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const apiClient = {
-
   getOpenApi(): Promise<Record<string, unknown>> {
     return requestJson('/api/v1/openapi.json');
   },
@@ -84,6 +90,10 @@ export const apiClient = {
     connection_timeout_seconds?: number;
     speed_limit_kbps?: number;
     auto_adjust_connections?: boolean;
+    priority?: QueuePriority;
+    source?: string;
+    category?: FileCategory;
+    duplicate_action?: DuplicateAction;
     status?: string;
     allow_duplicate?: boolean;
   }): Promise<{ job: DownloadJob }> {
@@ -105,6 +115,9 @@ export const apiClient = {
       connection_timeout_seconds: number;
       speed_limit_kbps: number;
       auto_adjust_connections: boolean;
+      priority: QueuePriority;
+      category: FileCategory;
+      duplicate_action: DuplicateAction;
     }>
   ): Promise<{ job: DownloadJob }> {
     return requestJson(`/api/v1/jobs/${id}/config`, {
@@ -135,6 +148,10 @@ export const apiClient = {
       supports_ranges: boolean;
       actual_sha256: string;
       error_message: string;
+      category: string;
+      organized_path: string;
+      original_path: string;
+      duplicate_status: string;
       event_type: string;
       event_message: string;
       chunks: Array<Record<string, unknown>>;
@@ -153,6 +170,70 @@ export const apiClient = {
     return requestJson(`/api/v1/jobs/${id}/action`, {
       method: 'POST',
       body: JSON.stringify({ action }),
+    });
+  },
+
+  reorderQueue(orderedIds: string[]): Promise<{ jobs: DownloadJob[] }> {
+    return requestJson('/api/v1/jobs/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ orderedIds }),
+    });
+  },
+
+  queueAction(
+    action: 'pause_queue' | 'resume_queue' | 'clear_completed' | 'clear_failed'
+  ): Promise<{ status: string; queue_paused?: boolean; cleared?: number; settings?: AppSettings }> {
+    return requestJson('/api/v1/queue/action', {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  },
+
+  resolveDuplicate(
+    id: string,
+    action: 'skip' | 'rename' | 'replace' | 'keep_both'
+  ): Promise<{ job: DownloadJob }> {
+    return requestJson(`/api/v1/jobs/${id}/duplicate-resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+  },
+
+  undoOrganization(id: string): Promise<{ job: DownloadJob }> {
+    return requestJson(`/api/v1/jobs/${id}/undo-organize`, {
+      method: 'POST',
+    });
+  },
+
+  getBandwidthHistory(): Promise<{ samples: BandwidthTelemetryRecord[] }> {
+    return requestJson('/api/v1/bandwidth/history');
+  },
+
+  getOrganizationHistory(): Promise<{ history: OrganizationHistoryRecord[] }> {
+    return requestJson('/api/v1/organization/history');
+  },
+
+  getSyncSnapshot(includeLocalPaths = false): Promise<{
+    generatedAt: string;
+    settings: Partial<AppSettings>;
+    jobs: DownloadJob[];
+  }> {
+    return requestJson(`/api/v1/sync/snapshot?includeLocalPaths=${includeLocalPaths ? 'true' : 'false'}`);
+  },
+
+  mergeSyncSnapshot(payload: {
+    settings?: Partial<AppSettings>;
+    jobs?: Array<Partial<DownloadJob>>;
+  }): Promise<{
+    settingsApplied: boolean;
+    settingsConflictReason: string | null;
+    mergedJobs: number;
+    skippedStaleOrDuplicate: number;
+    settings: AppSettings;
+  }> {
+    return requestJson('/api/v1/sync/merge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

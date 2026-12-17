@@ -68,6 +68,13 @@ CREATE TABLE IF NOT EXISTS download_jobs (
   expected_sha256 TEXT,
   actual_sha256 TEXT,
   media_protocol TEXT NOT NULL DEFAULT 'http',
+  priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('high', 'normal', 'low')),
+  source TEXT NOT NULL DEFAULT 'manual',
+  category TEXT NOT NULL DEFAULT 'Other',
+  organized_path TEXT,
+  original_path TEXT,
+  duplicate_status TEXT,
+  duplicate_action TEXT,
   queue_position INTEGER NOT NULL DEFAULT 0,
   scheduled_for TEXT,
   execution_target TEXT NOT NULL DEFAULT 'device_queue',
@@ -130,3 +137,26 @@ CREATE TABLE IF NOT EXISTS download_history (
   started_at TEXT,
   recorded_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS organization_history (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL,
+  filename TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  category TEXT NOT NULL,
+  action TEXT NOT NULL,
+  sha256 TEXT,
+  undone INTEGER NOT NULL DEFAULT 0,
+  moved_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bandwidth_telemetry (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  recorded_at TEXT NOT NULL,
+  global_limit_kbps INTEGER NOT NULL DEFAULT 0,
+  active_speed_bps INTEGER NOT NULL DEFAULT 0,
+  active_jobs INTEGER NOT NULL DEFAULT 0,
+  allocation_mode TEXT NOT NULL DEFAULT 'priority'
+);
+

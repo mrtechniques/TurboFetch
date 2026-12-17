@@ -1,4 +1,11 @@
-import type { ChunkMode, ChunkSizeMode, DownloadProfileId } from '../types/turbofetch';
+import type {
+  ChunkMode,
+  ChunkSizeMode,
+  DownloadProfileId,
+  DuplicateAction,
+  FileCategory,
+  QueuePriority,
+} from '../types/turbofetch';
 import { apiClient } from './apiClient';
 
 let inMemoryIpcToken = '';
@@ -68,6 +75,10 @@ export async function dispatchToLocalPythonEngine(
     speed_limit_kbps?: number;
     auto_adjust_connections?: boolean;
     expected_sha256?: string | null;
+    priority?: QueuePriority;
+    category?: FileCategory;
+    duplicate_action?: DuplicateAction;
+    source?: string;
   }
 ): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -122,6 +133,83 @@ export async function updateLocalPythonEngineConfig(
   }
 }
 
+export async function reorderLocalPythonQueue(baseUrl: string, orderedIds: string[]): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/reorder`, {
+      method: 'POST',
+      headers: ipcHeaders(true),
+      body: JSON.stringify({ ordered_ids: orderedIds }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function controlLocalPythonQueue(
+  baseUrl: string,
+  action: 'pause_queue' | 'resume_queue' | 'clear_completed'
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/queue/action`, {
+      method: 'POST',
+      headers: ipcHeaders(true),
+      body: JSON.stringify({ action }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateLocalPythonSettings(
+  baseUrl: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/settings`, {
+      method: 'PATCH',
+      headers: ipcHeaders(true),
+      body: JSON.stringify(payload),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveLocalPythonDuplicate(
+  baseUrl: string,
+  jobId: string,
+  action: 'skip' | 'rename' | 'replace' | 'keep_both'
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/duplicate-resolve`, {
+      method: 'POST',
+      headers: ipcHeaders(true),
+      body: JSON.stringify({ action }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function undoLocalPythonOrganization(
+  baseUrl: string,
+  jobId: string
+): Promise<boolean> {
+  try {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/undo-organize`, {
+      method: 'POST',
+      headers: ipcHeaders(false),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 interface BrowserResumeState {
   chunks: Uint8Array[];
   received: number;
@@ -133,6 +221,44 @@ interface BrowserResumeState {
 
 const activeBrowserControllers = new Map<string, AbortController>();
 const browserResumeBuffers = new Map<string, BrowserResumeState>();
+
+class BrowserTokenBucket {
+  private tokens = 0;
+  private lastRefill = performance.now();
+
+  async consume(bytes: number, limitBps: number, signal: AbortSignal): Promise<void> {
+    if (!limitBps || limitBps <= 0 || bytes <= 0) return;
+    const capacity = Math.max(8192, limitBps * 0.25);
+    const now = performance.now();
+    const elapsedSec = Math.max(0, (now - this.lastRefill) / 1000);
+    this.lastRefill = now;
+    this.tokens = Math.min(capacity, this.tokens + elapsedSec * limitBps);
+    if (this.tokens >= bytes) {
+      this.tokens -= bytes;
+      return;
+    }
+    const deficit = bytes - this.tokens;
+    const waitMs = Math.min(1000, Math.ceil((deficit / limitBps) * 1000));
+    this.tokens = 0;
+    await new Promise<void>((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(t);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      const t = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, waitMs);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+}
+
+const globalBrowserBucket = new BrowserTokenBucket();
 
 export function clearBrowserResumeBuffer(jobId: string): void {
   browserResumeBuffers.delete(jobId);
@@ -315,10 +441,14 @@ export async function executeBrowserSingleStreamTransfer(
   jobId: string,
   url: string,
   filename: string,
-  expectedSha256?: string | null
+  expectedSha256?: string | null,
+  bandwidthOptions?: { perJobLimitKbps?: number; globalLimitKbps?: number }
 ): Promise<void> {
   const controller = new AbortController();
   activeBrowserControllers.set(jobId, controller);
+  const perJobBucket = new BrowserTokenBucket();
+  const perJobBps = (bandwidthOptions?.perJobLimitKbps || 0) * 1024;
+  const globalBps = (bandwidthOptions?.globalLimitKbps || 0) * 1024;
   const startWallMs = performance.now();
 
   const state: BrowserResumeState = browserResumeBuffers.get(jobId) || {
@@ -437,6 +567,12 @@ export async function executeBrowserSingleStreamTransfer(
           const { done, value } = await reader.read();
           if (done) break;
           if (value) {
+            if (perJobBps > 0) {
+              await perJobBucket.consume(value.byteLength, perJobBps, controller.signal);
+            }
+            if (globalBps > 0) {
+              await globalBrowserBucket.consume(value.byteLength, globalBps, controller.signal);
+            }
             state.chunks.push(value);
             state.received += value.byteLength;
             const now = performance.now();

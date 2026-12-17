@@ -5,21 +5,33 @@
     <title>TURBOFETCH Capture</title>
     <style>
       body {
-        font-family: Inter, system-ui, sans-serif;
-        width: 310px;
+        font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+        width: 332px;
         margin: 0;
         padding: 14px;
         background: #ffffff;
-        color: #0f172a;
+        color: #111827;
+      }
+      .hdr {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
       }
       h1 {
         font-size: 14px;
-        margin: 0 0 8px;
+        margin: 0;
       }
-      label {
+      #engineStatus {
+        font-size: 11px;
+        font-weight: 600;
+      }
+      .ok { color: #16a34a; }
+      .off { color: #6b7280; }
+      label.field {
         display: block;
-        font-size: 12px;
-        color: #475569;
+        font-size: 11px;
+        color: #4b5563;
         margin-top: 10px;
         margin-bottom: 4px;
       }
@@ -29,7 +41,7 @@
         width: 100%;
         box-sizing: border-box;
         padding: 7px 9px;
-        border: 1px solid #cbd5e1;
+        border: 1px solid #d1d5db;
         border-radius: 6px;
         font-size: 12px;
       }
@@ -38,15 +50,20 @@
         align-items: center;
         justify-content: space-between;
         padding: 8px 10px;
-        background: #f8fafc;
-        border: 1px solid #e2e8f0;
+        margin-bottom: 6px;
+        background: #f9fafb;
+        border: 1px solid #e5e7eb;
         border-radius: 8px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 500;
+      }
+      .actions {
+        display: flex;
+        gap: 6px;
+        margin-top: 10px;
       }
       button {
-        margin-top: 12px;
-        width: 100%;
+        flex: 1;
         padding: 8px;
         border: none;
         border-radius: 6px;
@@ -56,6 +73,31 @@
         font-weight: 600;
         cursor: pointer;
       }
+      button.secondary {
+        background: #f3f4f6;
+        color: #111827;
+        border: 1px solid #d1d5db;
+      }
+      #errorBox {
+        margin-top: 8px;
+        padding: 7px 9px;
+        border-radius: 6px;
+        background: #fef2f2;
+        border: 1px solid #fecaca;
+        color: #b91c1c;
+        font-size: 11px;
+        display: none;
+      }
+      #pendingBox {
+        margin-top: 8px;
+        padding: 7px 9px;
+        border-radius: 6px;
+        background: #fffbeb;
+        border: 1px solid #fde68a;
+        color: #92400e;
+        font-size: 11px;
+        display: none;
+      }
       #status {
         margin-top: 8px;
         font-size: 11px;
@@ -64,18 +106,45 @@
     </style>
   </head>
   <body>
-    <h1>TURBOFETCH Browser Capture</h1>
+    <div class="hdr">
+      <h1>TURBOFETCH Capture</h1>
+      <span id="engineStatus" class="off">Checking...</span>
+    </div>
+
     <div class="row">
       <span>Intercept browser downloads</span>
       <input id="enabled" type="checkbox" />
     </div>
-    <label for="localEngineUrl">Local Python IPC Endpoint</label>
+    <div class="row">
+      <span>Prevent duplicate active URLs</span>
+      <input id="preventDuplicates" type="checkbox" />
+    </div>
+    <div class="row">
+      <span>Forward authorized site cookies</span>
+      <input id="forwardCookies" type="checkbox" />
+    </div>
+
+    <label class="field" for="localEngineUrl">Local Desktop IPC Endpoint</label>
     <input id="localEngineUrl" type="url" placeholder="http://127.0.0.1:47820" />
-    <label for="ipcToken">Local IPC Bearer Token</label>
+    <label class="field" for="ipcToken">Local IPC Bearer Token</label>
     <input id="ipcToken" type="password" placeholder="TURBOFETCH_IPC_TOKEN" />
-    <label for="controlPlaneUrl">Web Control Plane URL (Fallback)</label>
+    <label class="field" for="controlPlaneUrl">Web Control Plane URL (Fallback)</label>
     <input id="controlPlaneUrl" type="url" placeholder="https://your-turbofetch-app" />
-    <button id="save" type="button">Save Settings</button>
+
+    <div class="actions">
+      <button id="save" type="button">Save Settings</button>
+      <button id="reconnect" type="button" class="secondary">Reconnect</button>
+    </div>
+
+    <div id="pendingBox">
+      <span id="pendingText"></span>
+      <div class="actions" style="margin-top:6px;">
+        <button id="retryPending" type="button">Retry Pending</button>
+        <button id="clearPending" type="button" class="secondary">Clear</button>
+      </div>
+    </div>
+
+    <div id="errorBox"></div>
     <div id="status"></div>
     <script src="popup.js"></script>
   </body>

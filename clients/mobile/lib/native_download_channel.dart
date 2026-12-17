@@ -26,6 +26,9 @@ class NativeDownloadChannel {
     int connectionTimeoutSeconds = 15,
     int speedLimitKbps = 0,
     bool autoAdjustConnections = true,
+    String priority = 'normal',
+    String? category,
+    String duplicatePolicy = 'rename',
   }) async {
     await _channel.invokeMethod('startDownload', {
       'jobId': jobId,
@@ -40,6 +43,9 @@ class NativeDownloadChannel {
       'connectionTimeoutSeconds': connectionTimeoutSeconds,
       'speedLimitKbps': speedLimitKbps,
       'autoAdjustConnections': autoAdjustConnections,
+      'priority': priority,
+      if (category != null) 'category': category,
+      'duplicatePolicy': duplicatePolicy,
     });
   }
 
@@ -49,6 +55,7 @@ class NativeDownloadChannel {
     int? requestedChunks,
     int? speedLimitKbps,
     int? maxRetries,
+    String? priority,
   }) async {
     await _channel.invokeMethod('updateConfig', {
       'jobId': jobId,
@@ -56,7 +63,27 @@ class NativeDownloadChannel {
       if (requestedChunks != null) 'requestedChunks': requestedChunks,
       if (speedLimitKbps != null) 'speedLimitKbps': speedLimitKbps,
       if (maxRetries != null) 'maxRetries': maxRetries,
+      if (priority != null) 'priority': priority,
     });
+  }
+
+  Future<void> setNetworkPreferences({
+    required bool wifiOnly,
+    required bool allowMobileData,
+    required bool pauseOnMetered,
+    required bool backgroundExecution,
+  }) async {
+    await _channel.invokeMethod('setNetworkPreferences', {
+      'wifiOnly': wifiOnly,
+      'allowMobileData': allowMobileData,
+      'pauseOnMetered': pauseOnMetered,
+      'backgroundExecution': backgroundExecution,
+    });
+  }
+
+  Future<Map<String, dynamic>> getNetworkStatus() async {
+    final result = await _channel.invokeMethod<Map>('getNetworkStatus');
+    return result != null ? Map<String, dynamic>.from(result) : {'networkType': 'unknown'};
   }
 
   Future<void> pauseNativeDownload(String jobId) async {

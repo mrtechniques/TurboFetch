@@ -1,14 +1,19 @@
 import React, { useState } from 'react';
-import { Copy, Globe, KeyRound, Laptop, Plus, Smartphone, Trash2 } from 'lucide-react';
+import { Copy, Globe, KeyRound, Laptop, Plus, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
-import { formatTimestamp, type DeviceRecord } from '../types/turbofetch';
+import { formatTimestamp, type AppSettings, type DeviceRecord } from '../types/turbofetch';
 
 interface DeviceManagementScreenProps {
   devices: DeviceRecord[];
+  settings?: AppSettings;
   onRefresh: () => void;
 }
 
-export function DeviceManagementScreen({ devices, onRefresh }: DeviceManagementScreenProps) {
+export function DeviceManagementScreen({
+  devices,
+  settings,
+  onRefresh,
+}: DeviceManagementScreenProps) {
   const [name, setName] = useState('');
   const [platform, setPlatform] = useState<'windows' | 'android' | 'web'>('windows');
   const [engineVersion, setEngineVersion] = useState('1.0.0');
@@ -16,6 +21,9 @@ export function DeviceManagementScreen({ devices, onRefresh }: DeviceManagementS
   const [issuedToken, setIssuedToken] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncPathsOptIn, setSyncPathsOptIn] = useState(Boolean(settings?.sync_device_paths));
+  const [snapshotJson, setSnapshotJson] = useState('');
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,6 +191,87 @@ export function DeviceManagementScreen({ devices, onRefresh }: DeviceManagementS
             </div>
           );
         })}
+      </section>
+      <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-[var(--tf-text)]">
+              Multi-Device Snapshot Sync & Conflict Protection
+            </h2>
+            <p className="text-xs text-[var(--tf-text-secondary)] mt-0.5">
+              Syncs queue priorities, bandwidth schedules, and organization rules safely using <code className="text-[var(--tf-text)]">updated_at</code> timestamp guards. Device-local storage paths stay isolated unless explicitly opted in.
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-[var(--tf-text)] cursor-pointer shrink-0">
+            <input
+              type="checkbox"
+              checked={syncPathsOptIn}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setSyncPathsOptIn(next);
+                void apiClient.updateSettings({ sync_device_paths: next }).then(() => onRefresh());
+              }}
+              className="w-4 h-4 accent-[var(--tf-accent)] rounded"
+            />
+            <span>Include device download paths</span>
+          </label>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              void apiClient
+                .getSyncSnapshot(syncPathsOptIn)
+                .then((snap) => {
+                  setSnapshotJson(JSON.stringify(snap, null, 2));
+                  setSyncStatus(`Exported snapshot (${snap.jobs.length} jobs)`);
+                })
+                .catch((err) =>
+                  setSyncStatus(err instanceof Error ? err.message : 'Export failed')
+                );
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] text-xs font-medium text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Export Portable Snapshot</span>
+          </button>
+          <button
+            type="button"
+            disabled={!snapshotJson.trim()}
+            onClick={() => {
+              try {
+                const parsed = JSON.parse(snapshotJson);
+                void apiClient
+                  .mergeSyncSnapshot(parsed)
+                  .then((res) => {
+                    setSyncStatus(
+                      `Merged: ${res.mergedJobs} job(s), settings updated=${res.settingsApplied}${res.settingsConflictReason ? ` (${res.settingsConflictReason})` : ''}`
+                    );
+                    onRefresh();
+                  })
+                  .catch((err) =>
+                    setSyncStatus(err instanceof Error ? err.message : 'Merge failed')
+                  );
+              } catch {
+                setSyncStatus('Invalid snapshot JSON payload');
+              }
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[var(--tf-accent)] hover:bg-[var(--tf-accent-hover)] text-white text-xs font-medium disabled:opacity-50"
+          >
+            Merge Incoming Snapshot
+          </button>
+        </div>
+
+        <textarea
+          rows={5}
+          value={snapshotJson}
+          onChange={(e) => setSnapshotJson(e.target.value)}
+          placeholder="Export or paste a TurboFetch device sync snapshot JSON payload here..."
+          className="w-full p-3 tf-input rounded-lg text-xs font-mono"
+        />
+
+        {syncStatus && <div className="text-xs text-[var(--tf-accent)]">{syncStatus}</div>}
       </section>
     </div>
   );

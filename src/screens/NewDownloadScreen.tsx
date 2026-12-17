@@ -11,7 +11,10 @@ import type {
   DeviceRecord,
   DownloadConfigValues,
   DownloadProfileId,
+  DuplicateAction,
   ExecutionTarget,
+  FileCategory,
+  QueuePriority,
   ScreenId,
 } from '../types/turbofetch';
 
@@ -21,6 +24,7 @@ interface NewDownloadScreenProps {
   activeProfile: DownloadProfileId;
   localEngineReachable: boolean;
   initialUrl?: string;
+  onCheckClipboard?: () => Promise<{ ok: boolean; message: string }>;
   onCreated: () => void;
   onNavigate: (screen: ScreenId) => void;
 }
@@ -36,6 +40,7 @@ export function NewDownloadScreen({
   activeProfile,
   localEngineReachable,
   initialUrl = '',
+  onCheckClipboard,
   onCreated,
   onNavigate,
 }: NewDownloadScreenProps) {
@@ -63,6 +68,11 @@ export function NewDownloadScreen({
     localEngineReachable ? 'local_python_engine' : 'device_queue'
   );
   const [deviceId, setDeviceId] = useState(devices[0]?.id || 'dev-web-console');
+  const [priority, setPriority] = useState<QueuePriority>(settings.default_priority || 'normal');
+  const [categoryOverride, setCategoryOverride] = useState<string>('auto');
+  const [duplicateAction, setDuplicateAction] = useState<DuplicateAction>(
+    settings.duplicate_policy || 'rename'
+  );
   const [expectedSha256, setExpectedSha256] = useState('');
   const [scheduledFor, setScheduledFor] = useState('');
   const [inspectResult, setInspectResult] = useState<InspectResponse | null>(null);
@@ -133,6 +143,9 @@ export function NewDownloadScreen({
         connection_timeout_seconds: config.connection_timeout_seconds,
         speed_limit_kbps: config.speed_limit_kbps,
         auto_adjust_connections: config.auto_adjust_connections,
+        priority,
+        category: categoryOverride !== 'auto' ? (categoryOverride as FileCategory) : undefined,
+        duplicate_action: duplicateAction,
       });
 
       if (executionTarget === 'local_python_engine') {
@@ -151,6 +164,9 @@ export function NewDownloadScreen({
           speed_limit_kbps: config.speed_limit_kbps,
           auto_adjust_connections: config.auto_adjust_connections,
           expected_sha256: created.job.expected_sha256,
+          priority,
+          category: categoryOverride !== 'auto' ? (categoryOverride as FileCategory) : undefined,
+          duplicate_action: duplicateAction,
         });
         if (!dispatch.ok) {
           setNotice(
@@ -164,7 +180,11 @@ export function NewDownloadScreen({
           created.job.id,
           created.job.url,
           created.job.filename,
-          created.job.expected_sha256
+          created.job.expected_sha256,
+          {
+            perJobLimitKbps: config.speed_limit_kbps,
+            globalLimitKbps: settings.speed_limit_kbps || 0,
+          }
         );
       }
 
@@ -214,6 +234,22 @@ export function NewDownloadScreen({
             >
               {inspecting ? 'Validating...' : 'Validate URL'}
             </button>
+            {onCheckClipboard && (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  void onCheckClipboard().then((res) => {
+                    if (res.ok) setNotice(res.message);
+                    else setError(res.message);
+                  });
+                }}
+                className="px-3.5 py-2.5 bg-[var(--tf-bg-secondary)] hover:bg-[var(--tf-surface-hover)] border border-[var(--tf-border)] text-[var(--tf-text)] text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Check Clipboard
+              </button>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--tf-text-secondary)] pt-1">
             <span>Public test endpoints:</span>
@@ -327,6 +363,61 @@ export function NewDownloadScreen({
                   {dev.name} ({dev.platform})
                 </option>
               ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="space-y-2">
+            <label htmlFor="tf-prio" className="block text-sm font-medium text-[var(--tf-text)]">
+              Queue Priority
+            </label>
+            <select
+              id="tf-prio"
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as QueuePriority)}
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm"
+            >
+              <option value="high">High Priority</option>
+              <option value="normal">Normal Priority</option>
+              <option value="low">Low Priority (Anti-starvation aging)</option>
+            </select>
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="tf-cat" className="block text-sm font-medium text-[var(--tf-text)]">
+              Organization Category
+            </label>
+            <select
+              id="tf-cat"
+              value={categoryOverride}
+              onChange={(e) => setCategoryOverride(e.target.value)}
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm"
+            >
+              <option value="auto">Auto-detect (Magic Bytes + MIME)</option>
+              <option value="Documents">Documents</option>
+              <option value="Images">Images</option>
+              <option value="Videos">Videos</option>
+              <option value="Audio">Audio</option>
+              <option value="Software">Software</option>
+              <option value="Archives">Archives</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+          <div className="space-y-2">
+            <label htmlFor="tf-dup-act" className="block text-sm font-medium text-[var(--tf-text)]">
+              If File Exists
+            </label>
+            <select
+              id="tf-dup-act"
+              value={duplicateAction}
+              onChange={(e) => setDuplicateAction(e.target.value as DuplicateAction)}
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm"
+            >
+              <option value="rename">Rename automatically</option>
+              <option value="keep_both">Keep both</option>
+              <option value="ask">Ask before replacing</option>
+              <option value="skip">Skip duplicate</option>
+              <option value="replace">Replace existing</option>
             </select>
           </div>
         </div>

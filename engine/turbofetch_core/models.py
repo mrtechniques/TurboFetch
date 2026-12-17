@@ -42,6 +42,35 @@ class ChunkStatus(str, Enum):
     CANCELLED = "CANCELLED"
 
 
+class QueuePriority(str, Enum):
+    HIGH = "high"
+    NORMAL = "normal"
+    LOW = "low"
+
+
+class DuplicateAction(str, Enum):
+    ASK = "ask"
+    SKIP = "skip"
+    RENAME = "rename"
+    REPLACE = "replace"
+    KEEP_BOTH = "keep_both"
+
+
+class BandwidthAllocationMode(str, Enum):
+    EQUAL = "equal"
+    PRIORITY = "priority"
+
+
+class FileCategory(str, Enum):
+    DOCUMENTS = "Documents"
+    IMAGES = "Images"
+    VIDEOS = "Videos"
+    AUDIO = "Audio"
+    SOFTWARE = "Software"
+    ARCHIVES = "Archives"
+    OTHER = "Other"
+
+
 @dataclass(frozen=True)
 class ResourceFingerprint:
     etag: Optional[str] = None
@@ -170,4 +199,14 @@ class DownloadJob:
     supports_ranges: bool = False
     retry_count: int = 0
     error_message: Optional[str] = None
+    priority: QueuePriority = QueuePriority.NORMAL
+    queue_position: int = 0
+    queue_added_at: Optional[float] = None
+    scheduled_for: Optional[str] = None
+    source: str = "manual"
+    category: Optional[str] = None
+    organized_path: Optional[str] = None
+    original_path: Optional[str] = None
+    duplicate_status: str = "none"
+    duplicate_action: DuplicateAction = DuplicateAction.ASK
     chunks: list[ChunkRecord] = field(default_factory=list)

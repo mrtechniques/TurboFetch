@@ -54,6 +54,9 @@ class CreateJobRequest(BaseModel):
     connection_timeout_seconds: int = Field(default=15, ge=5, le=120)
     speed_limit_kbps: int = Field(default=0, ge=0)
     auto_adjust_connections: bool = True
+    priority: Literal["high", "normal", "low"] = "normal"
+    source: str = Field(default="manual", max_length=32)
+    category: str = Field(default="Other", max_length=32)
     device_id: Optional[str] = None
 
 
@@ -64,6 +67,8 @@ class UpdateJobConfigRequest(BaseModel):
     max_retries: Optional[int] = Field(default=None, ge=0, le=20)
     connection_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=120)
     auto_adjust_connections: Optional[bool] = None
+    priority: Optional[Literal["high", "normal", "low"]] = None
+    category: Optional[str] = Field(default=None, max_length=32)
 
 
 class InspectUrlRequest(BaseModel):
@@ -77,6 +82,9 @@ class SyncStateRequest(BaseModel):
     effective_chunks: Optional[int] = Field(default=None, ge=1, le=64)
     constraint_notice: Optional[str] = None
     sha256: Optional[str] = None
+    organized_path: Optional[str] = None
+    category: Optional[str] = None
+    duplicate_status: Optional[str] = None
 
 
 def authenticate_device(token: str = Depends(extract_bearer_token), db: Session = Depends(get_db)) -> DeviceModel:
@@ -203,12 +211,15 @@ async def create_job(
         connection_timeout_seconds=payload.connection_timeout_seconds,
         speed_limit_kbps=payload.speed_limit_kbps,
         auto_adjust_connections=payload.auto_adjust_connections,
+        priority=payload.priority,
+        source=payload.source,
+        category=payload.category,
         status="queued",
     )
     db.add(job)
     db.commit()
-    await ws_manager.broadcast({"event": "job.created", "job_id": job.id, "profile": job.profile})
-    return {"id": job.id, "status": job.status}
+    await ws_manager.broadcast({"event": "job.created", "job_id": job.id, "profile": job.profile, "priority": job.priority})
+    return {"id": job.id, "status": job.status, "priority": job.priority}
 
 
 @app.patch("/api/v1/jobs/{job_id}/config")
@@ -234,6 +245,10 @@ async def update_job_config(
         job.connection_timeout_seconds = payload.connection_timeout_seconds
     if payload.auto_adjust_connections is not None:
         job.auto_adjust_connections = payload.auto_adjust_connections
+    if payload.priority is not None:
+        job.priority = payload.priority
+    if payload.category is not None:
+        job.category = payload.category
 
     if job.status in ("downloading", "paused"):
         job.constraint_notice = "Updated safely during active job; completed chunks and byte boundaries preserved."
@@ -263,6 +278,12 @@ async def sync_job_state(
         job.constraint_notice = payload.constraint_notice
     if payload.sha256:
         job.sha256 = payload.sha256
+    if payload.organized_path is not None:
+        job.organized_path = payload.organized_path
+    if payload.category is not None:
+        job.category = payload.category
+    if payload.duplicate_status is not None:
+        job.duplicate_status = payload.duplicate_status
     db.commit()
     await ws_manager.broadcast({"event": "job.updated", "job_id": job.id, "status": job.status})
     return {"id": job.id, "status": job.status}
@@ -279,6 +300,9 @@ class UpdateUserSettingsRequest(BaseModel):
     connection_timeout_seconds: Optional[int] = Field(default=None, ge=5, le=120)
     speed_limit_kbps: Optional[int] = Field(default=None, ge=0)
     auto_adjust_connections: Optional[bool] = None
+    bandwidth_allocation_mode: Optional[Literal["priority", "equal"]] = None
+    auto_organize_enabled: Optional[bool] = None
+    duplicate_policy: Optional[Literal["ask", "skip", "rename", "replace", "keep_both"]] = None
     theme_mode: Optional[Literal["light", "dark", "system"]] = None
 
 
@@ -301,6 +325,9 @@ def get_user_settings(
         "connection_timeout_seconds": user.connection_timeout_seconds,
         "speed_limit_kbps": user.speed_limit_kbps,
         "auto_adjust_connections": user.auto_adjust_connections,
+        "bandwidth_allocation_mode": user.bandwidth_allocation_mode,
+        "auto_organize_enabled": user.auto_organize_enabled,
+        "duplicate_policy": user.duplicate_policy,
         "theme_mode": user.theme_mode,
     }
 

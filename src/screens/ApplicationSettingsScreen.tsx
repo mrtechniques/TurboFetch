@@ -7,6 +7,7 @@ import type { AppSettings, ThemeMode } from '../types/turbofetch';
 interface ApplicationSettingsScreenProps {
   settings: AppSettings;
   onUpdated: (settings: AppSettings) => void;
+  onCheckClipboard?: () => Promise<{ ok: boolean; message: string }>;
 }
 
 const THEME_MODES: Array<{
@@ -38,6 +39,7 @@ const THEME_MODES: Array<{
 export function ApplicationSettingsScreen({
   settings,
   onUpdated,
+  onCheckClipboard,
 }: ApplicationSettingsScreenProps) {
   const { mode, resolvedTheme, setMode } = useTheme();
   const [defaultDir, setDefaultDir] = useState(settings.default_download_dir);
@@ -329,14 +331,27 @@ export function ApplicationSettingsScreen({
               <ClipboardCheck className="w-4 h-4 text-[var(--tf-accent)] mt-0.5 shrink-0" />
               <div className="space-y-1">
                 <div className="text-sm font-medium text-[var(--tf-text)]">
-                  Detect Copied Download Links (Clipboard Watch)
+                  Detect Copied Download Links (Smart Clipboard Watch)
                 </div>
                 <p className="text-xs text-[var(--tf-text-secondary)] leading-relaxed">
-                  Checks the clipboard locally when you focus TurboFetch and prompts you when a valid <code className="text-[var(--tf-text)]">http(s)://</code> URL is detected. Non-URL clipboard text is ignored and never sent to the server.
+                  Classifies copied <code className="text-[var(--tf-text)]">http(s)://</code> links locally (ignoring webpages, passwords, private IPs, and unrelated text). Auth query tokens are redacted in previews and logs.
                 </p>
-                {clipboardPermMsg && (
-                  <p className="text-[11px] text-[var(--tf-accent)]">{clipboardPermMsg}</p>
-                )}
+                <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                  {onCheckClipboard && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onCheckClipboard().then((res) => setClipboardPermMsg(res.message));
+                      }}
+                      className="px-2.5 py-1 rounded-md text-xs font-medium bg-[var(--tf-surface)] border border-[var(--tf-border)] text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)]"
+                    >
+                      Check Clipboard Now
+                    </button>
+                  )}
+                  {clipboardPermMsg && (
+                    <p className="text-[11px] text-[var(--tf-accent)]">{clipboardPermMsg}</p>
+                  )}
+                </div>
               </div>
             </div>
             <button

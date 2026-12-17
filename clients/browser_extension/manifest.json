@@ -1,16 +1,25 @@
 {
   "manifest_version": 3,
   "name": "TURBOFETCH Browser Capture",
-  "version": "1.0.0",
-  "description": "Optionally intercept browser downloads and send them to TURBOFETCH with parallel multi-chunk acceleration.",
+  "version": "1.1.0",
+  "description": "Optionally intercept browser downloads and send them to TURBOFETCH Desktop with parallel multi-chunk acceleration (Chrome & Microsoft Edge).",
+  "minimum_chrome_version": "109",
   "permissions": [
     "downloads",
     "storage",
-    "contextMenus"
+    "contextMenus",
+    "alarms"
+  ],
+  "optional_permissions": [
+    "cookies"
   ],
   "host_permissions": [
     "http://127.0.0.1:47820/*",
     "http://localhost:47820/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "background": {
     "service_worker": "background.js"

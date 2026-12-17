@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 import time
+import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from .models import (
     ChunkMode,
@@ -13,13 +14,15 @@ from .models import (
     DownloadJob,
     DownloadProfile,
     DownloadStatus,
+    DuplicateAction,
+    QueuePriority,
 )
 
 
 class LocalStateStore:
     """
-    SQLite-backed atomic metadata store for local download jobs and per-chunk progress.
-    Preserves full chunk state across application restarts.
+    SQLite-backed atomic metadata store for local download jobs, queue state,
+    per-chunk progress, and file organization history across restarts.
     """
 
     def __init__(self, db_path: str | Path) -> None:
@@ -31,6 +34,11 @@ class LocalStateStore:
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA foreign_keys=ON;")
         self._init_schema()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        cols = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _init_schema(self) -> None:
         with self._conn:
@@ -64,6 +72,16 @@ class LocalStateStore:
                     speed_limit_bps INTEGER,
                     retry_count INTEGER NOT NULL DEFAULT 0,
                     error_message TEXT,
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    queue_position INTEGER NOT NULL DEFAULT 0,
+                    queue_added_at REAL,
+                    scheduled_for TEXT,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    category TEXT,
+                    organized_path TEXT,
+                    original_path TEXT,
+                    duplicate_status TEXT NOT NULL DEFAULT 'none',
+                    duplicate_action TEXT NOT NULL DEFAULT 'ask',
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL
                 );
@@ -85,11 +103,32 @@ class LocalStateStore:
                     PRIMARY KEY (job_id, chunk_index),
                     FOREIGN KEY (job_id) REFERENCES local_jobs(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS organization_history (
+                    id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    original_path TEXT NOT NULL,
+                    organized_path TEXT NOT NULL,
+                    matched_rule TEXT,
+                    duplicate_action TEXT,
+                    undone INTEGER NOT NULL DEFAULT 0,
+                    moved_at REAL NOT NULL
+                );
                 """
             )
-            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(local_jobs)").fetchall()}
-            if "content_type" not in cols:
-                self._conn.execute("ALTER TABLE local_jobs ADD COLUMN content_type TEXT")
+            self._ensure_column("local_jobs", "content_type", "TEXT")
+            self._ensure_column("local_jobs", "priority", "TEXT NOT NULL DEFAULT 'normal'")
+            self._ensure_column("local_jobs", "queue_position", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column("local_jobs", "queue_added_at", "REAL")
+            self._ensure_column("local_jobs", "scheduled_for", "TEXT")
+            self._ensure_column("local_jobs", "source", "TEXT NOT NULL DEFAULT 'manual'")
+            self._ensure_column("local_jobs", "category", "TEXT")
+            self._ensure_column("local_jobs", "organized_path", "TEXT")
+            self._ensure_column("local_jobs", "original_path", "TEXT")
+            self._ensure_column("local_jobs", "duplicate_status", "TEXT NOT NULL DEFAULT 'none'")
+            self._ensure_column("local_jobs", "duplicate_action", "TEXT NOT NULL DEFAULT 'ask'")
 
     def upsert_job(self, job: DownloadJob) -> None:
         now = time.time()
@@ -104,8 +143,10 @@ class LocalStateStore:
                     total_bytes, downloaded_bytes, supports_ranges, etag,
                     last_modified, content_type, expected_sha256, actual_sha256, verification_status,
                     speed_limit_bps, retry_count, error_message,
+                    priority, queue_position, queue_added_at, scheduled_for, source,
+                    category, organized_path, original_path, duplicate_status, duplicate_action,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     status = excluded.status,
                     chunk_mode = excluded.chunk_mode,
@@ -128,6 +169,16 @@ class LocalStateStore:
                     speed_limit_bps = excluded.speed_limit_bps,
                     retry_count = excluded.retry_count,
                     error_message = excluded.error_message,
+                    priority = excluded.priority,
+                    queue_position = excluded.queue_position,
+                    queue_added_at = excluded.queue_added_at,
+                    scheduled_for = excluded.scheduled_for,
+                    source = excluded.source,
+                    category = excluded.category,
+                    organized_path = excluded.organized_path,
+                    original_path = excluded.original_path,
+                    duplicate_status = excluded.duplicate_status,
+                    duplicate_action = excluded.duplicate_action,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -158,6 +209,16 @@ class LocalStateStore:
                     job.speed_limit_bps,
                     job.retry_count,
                     job.error_message,
+                    job.priority.value,
+                    job.queue_position,
+                    job.queue_added_at or now,
+                    job.scheduled_for,
+                    job.source,
+                    job.category,
+                    job.organized_path,
+                    job.original_path,
+                    job.duplicate_status,
+                    job.duplicate_action.value,
                     now,
                     now,
                 ),
@@ -271,6 +332,7 @@ class LocalStateStore:
             )
             for c in chunk_rows
         ]
+        keys = set(row.keys())
         return DownloadJob(
             id=row["id"],
             url=row["url"],
@@ -292,19 +354,97 @@ class LocalStateStore:
             supports_ranges=bool(row["supports_ranges"]),
             etag=row["etag"],
             last_modified=row["last_modified"],
-            content_type=row["content_type"] if "content_type" in row.keys() else None,
+            content_type=row["content_type"] if "content_type" in keys else None,
             expected_sha256=row["expected_sha256"],
             actual_sha256=row["actual_sha256"],
             verification_status=row["verification_status"],
             speed_limit_bps=row["speed_limit_bps"],
             retry_count=row["retry_count"],
             error_message=row["error_message"],
+            priority=QueuePriority(row["priority"]) if "priority" in keys and row["priority"] else QueuePriority.NORMAL,
+            queue_position=int(row["queue_position"]) if "queue_position" in keys and row["queue_position"] is not None else 0,
+            queue_added_at=row["queue_added_at"] if "queue_added_at" in keys else None,
+            scheduled_for=row["scheduled_for"] if "scheduled_for" in keys else None,
+            source=row["source"] if "source" in keys and row["source"] else "manual",
+            category=row["category"] if "category" in keys else None,
+            organized_path=row["organized_path"] if "organized_path" in keys else None,
+            original_path=row["original_path"] if "original_path" in keys else None,
+            duplicate_status=row["duplicate_status"] if "duplicate_status" in keys and row["duplicate_status"] else "none",
+            duplicate_action=DuplicateAction(row["duplicate_action"]) if "duplicate_action" in keys and row["duplicate_action"] else DuplicateAction.ASK,
             chunks=chunks,
         )
 
     def list_jobs(self) -> list[DownloadJob]:
-        rows = self._conn.execute("SELECT id FROM local_jobs ORDER BY created_at DESC").fetchall()
+        rows = self._conn.execute(
+            "SELECT id FROM local_jobs ORDER BY queue_position ASC, created_at DESC"
+        ).fetchall()
         return [job for r in rows if (job := self.get_job(r["id"])) is not None]
+
+    def clear_completed_and_failed(self) -> int:
+        with self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM local_jobs WHERE status IN ('completed', 'failed', 'cancelled')"
+            )
+            return cur.rowcount
+
+    def find_completed_with_sha256(self, exclude_job_id: Optional[str] = None) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            """
+            SELECT id, filename, destination_dir, organized_path, actual_sha256
+            FROM local_jobs
+            WHERE status = 'completed' AND actual_sha256 IS NOT NULL AND id != ?
+            """,
+            (exclude_job_id or "",),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_organization(
+        self,
+        *,
+        job_id: str,
+        filename: str,
+        category: str,
+        original_path: str,
+        organized_path: str,
+        matched_rule: Optional[str] = None,
+        duplicate_action: Optional[str] = None,
+    ) -> str:
+        rec_id = f"org_{uuid.uuid4().hex[:10]}"
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO organization_history (
+                    id, job_id, filename, category, original_path, organized_path,
+                    matched_rule, duplicate_action, undone, moved_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    rec_id,
+                    job_id,
+                    filename,
+                    category,
+                    original_path,
+                    organized_path,
+                    matched_rule,
+                    duplicate_action,
+                    time.time(),
+                ),
+            )
+        return rec_id
+
+    def get_organization_history(self, limit: int = 100) -> list[dict[str, Any]]:
+        rows = self._conn.execute(
+            "SELECT * FROM organization_history ORDER BY moved_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_organization_undone(self, job_id: str) -> None:
+        with self._conn:
+            self._conn.execute(
+                "UPDATE organization_history SET undone = 1 WHERE job_id = ?",
+                (job_id,),
+            )
 
     def close(self) -> None:
         self._conn.close()

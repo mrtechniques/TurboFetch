@@ -13,9 +13,21 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Optional
 
+from .bandwidth_manager import BandwidthScheduleRule
 from .downloader import TurboFetchEngine, resolve_confined_path, sanitize_filename, validate_public_http_url
 from .local_state import LocalStateStore
-from .models import ChunkEvent, ChunkMode, ChunkSizeMode, DownloadJob, DownloadProfile, DownloadStatus
+from .models import (
+    BandwidthAllocationMode,
+    ChunkEvent,
+    ChunkMode,
+    ChunkSizeMode,
+    DownloadJob,
+    DownloadProfile,
+    DownloadStatus,
+    DuplicateAction,
+    QueuePriority,
+)
+from .organizer import OrganizationRule
 from .telemetry import DownloadMetricsEvent
 
 
@@ -115,6 +127,7 @@ class LocalIPCServer:
                         "engine": "turbofetch-core",
                         "status": "ready",
                         "local_only": True,
+                        "jobs_count": len(self.store.list_jobs()),
                     },
                     allowed_origin,
                 )
@@ -132,6 +145,24 @@ class LocalIPCServer:
             if path == "/jobs" and method == "GET":
                 jobs = [asdict(j) for j in self.store.list_jobs()]
                 await self._send_json(writer, HTTPStatus.OK, {"jobs": jobs}, allowed_origin)
+                return
+
+            if path == "/bandwidth" and method == "GET":
+                await self._send_json(
+                    writer,
+                    HTTPStatus.OK,
+                    self.engine.bandwidth_manager.get_snapshot(),
+                    allowed_origin,
+                )
+                return
+
+            if path == "/organization/history" and method == "GET":
+                await self._send_json(
+                    writer,
+                    HTTPStatus.OK,
+                    {"history": self.store.get_organization_history()},
+                    allowed_origin,
+                )
                 return
 
             if path.startswith("/jobs/") and method == "GET":
@@ -177,6 +208,11 @@ class LocalIPCServer:
                 expected_sha = payload.get("expected_sha256")
                 expected_sha256 = str(expected_sha).strip().lower() if isinstance(expected_sha, str) and expected_sha.strip() else None
 
+                raw_priority = str(payload.get("priority", QueuePriority.NORMAL.value)).lower()
+                priority = QueuePriority(raw_priority) if raw_priority in ("high", "normal", "low") else QueuePriority.NORMAL
+                raw_dup = str(payload.get("duplicate_action", DuplicateAction.ASK.value)).lower()
+                dup_action = DuplicateAction(raw_dup) if raw_dup in ("ask", "skip", "rename", "replace", "keep_both") else DuplicateAction.ASK
+
                 job = DownloadJob(
                     id=job_id,
                     url=url,
@@ -194,19 +230,121 @@ class LocalIPCServer:
                     auto_adjust_connections=auto_adjust,
                     speed_limit_bps=(speed_limit_kbps * 1024) if speed_limit_kbps > 0 else None,
                     expected_sha256=expected_sha256,
+                    priority=priority,
+                    scheduled_for=payload.get("scheduled_for"),
+                    source=str(payload.get("source") or "manual"),
+                    category=payload.get("category"),
+                    duplicate_action=dup_action,
                 )
-                self.engine.start_job(job)
+                try:
+                    self.engine.start_job(job)
+                except ValueError as err:
+                    await self._send_json(writer, HTTPStatus.CONFLICT, {"error": str(err)}, allowed_origin)
+                    return
                 await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)}, allowed_origin)
+                return
+
+            if path == "/jobs/reorder" and method == "POST":
+                payload = json.loads(body_raw.decode("utf-8") or "{}")
+                ordered_ids = payload.get("ordered_ids")
+                if not isinstance(ordered_ids, list):
+                    await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": "ordered_ids array required"}, allowed_origin)
+                    return
+                ordered = self.engine.reorder_queue([str(x) for x in ordered_ids])
+                await self._send_json(writer, HTTPStatus.OK, {"jobs": [asdict(j) for j in ordered]}, allowed_origin)
+                return
+
+            if path == "/queue/action" and method == "POST":
+                payload = json.loads(body_raw.decode("utf-8") or "{}")
+                q_action = str(payload.get("action") or "")
+                if q_action == "pause_queue":
+                    self.engine.pause_queue()
+                elif q_action == "resume_queue":
+                    self.engine.resume_queue()
+                elif q_action == "clear_completed":
+                    removed = self.store.clear_completed_and_failed()
+                    await self._send_json(writer, HTTPStatus.OK, {"status": "ok", "removed": removed}, allowed_origin)
+                    return
+                else:
+                    await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Unknown queue action"}, allowed_origin)
+                    return
+                await self._send_json(
+                    writer,
+                    HTTPStatus.OK,
+                    {"status": "ok", "queue_paused": self.engine.scheduler.config.queue_paused},
+                    allowed_origin,
+                )
                 return
 
             if path == "/settings" and method == "PATCH":
                 payload = json.loads(body_raw.decode("utf-8") or "{}")
                 if "max_concurrent_downloads" in payload:
                     self.engine.set_max_concurrent_downloads(int(payload["max_concurrent_downloads"]))
+                if "max_queued_downloads" in payload:
+                    self.engine.scheduler.update_config(max_queued_downloads=int(payload["max_queued_downloads"]))
+                if "max_total_connections" in payload:
+                    self.engine.scheduler.update_config(max_total_connections=int(payload["max_total_connections"]))
+                if "queue_paused" in payload:
+                    if payload["queue_paused"]:
+                        self.engine.pause_queue()
+                    else:
+                        self.engine.resume_queue()
+                if "speed_limit_kbps" in payload:
+                    kbps = max(0, int(payload["speed_limit_kbps"]))
+                    self.engine.bandwidth_manager.set_global_limit(kbps * 1024 if kbps > 0 else None)
+                if "bandwidth_allocation_mode" in payload:
+                    mode_str = str(payload["bandwidth_allocation_mode"])
+                    if mode_str in ("equal", "priority"):
+                        self.engine.bandwidth_manager.set_allocation_mode(BandwidthAllocationMode(mode_str))
+                if isinstance(payload.get("bandwidth_schedules"), list):
+                    rules = [
+                        BandwidthScheduleRule(
+                            id=str(r.get("id") or uuid.uuid4().hex[:8]),
+                            name=str(r.get("name") or "Schedule"),
+                            enabled=bool(r.get("enabled", True)),
+                            days=[int(d) for d in r.get("days", [0, 1, 2, 3, 4, 5, 6])],
+                            start_hhmm=str(r.get("start_hhmm") or "01:00"),
+                            end_hhmm=str(r.get("end_hhmm") or "06:00"),
+                            action=str(r.get("action") or "limit"),
+                            limit_kbps=max(0, int(r.get("limit_kbps") or 0)),
+                        )
+                        for r in payload["bandwidth_schedules"]
+                        if isinstance(r, dict)
+                    ]
+                    self.engine.bandwidth_manager.set_schedules(rules)
+                if "auto_organize_enabled" in payload:
+                    self.engine.organizer.config.enabled = bool(payload["auto_organize_enabled"])
+                if isinstance(payload.get("naming_pattern"), str):
+                    self.engine.organizer.config.naming_pattern = payload["naming_pattern"]
+                if isinstance(payload.get("duplicate_policy"), str) and payload["duplicate_policy"] in ("ask", "skip", "rename", "replace", "keep_both"):
+                    self.engine.organizer.config.duplicate_policy = DuplicateAction(payload["duplicate_policy"])
+                if isinstance(payload.get("category_folders"), dict):
+                    self.engine.organizer.config.category_folders.update(
+                        {str(k): str(v) for k, v in payload["category_folders"].items()}
+                    )
+                if isinstance(payload.get("organization_rules"), list):
+                    self.engine.organizer.config.rules = [
+                        OrganizationRule(
+                            id=str(r.get("id") or uuid.uuid4().hex[:8]),
+                            name=str(r.get("name") or "Rule"),
+                            match_type=str(r.get("match_type") or "extension"),
+                            pattern=str(r.get("pattern") or ""),
+                            target_category=str(r.get("target_category") or "Other"),
+                            target_subfolder=r.get("target_subfolder"),
+                            enabled=bool(r.get("enabled", True)),
+                            priority=int(r.get("priority", 10)),
+                        )
+                        for r in payload["organization_rules"]
+                        if isinstance(r, dict)
+                    ]
+
                 await self._send_json(
                     writer,
                     HTTPStatus.OK,
-                    {"max_concurrent_downloads": self.engine.max_concurrent_downloads},
+                    {
+                        "max_concurrent_downloads": self.engine.max_concurrent_downloads,
+                        "bandwidth": self.engine.bandwidth_manager.get_snapshot(),
+                    },
                     allowed_origin,
                 )
                 return
@@ -216,6 +354,8 @@ class LocalIPCServer:
                 if len(segments) == 3 and segments[2] == "config":
                     job_id = segments[1]
                     payload = json.loads(body_raw.decode("utf-8") or "{}")
+                    if "priority" in payload and str(payload["priority"]) in ("high", "normal", "low"):
+                        self.engine.set_job_priority(job_id, QueuePriority(str(payload["priority"])))
                     updated = self.engine.update_job_config(
                         job_id,
                         chunk_mode=ChunkMode(payload["chunk_mode"]) if "chunk_mode" in payload else None,
@@ -225,6 +365,10 @@ class LocalIPCServer:
                         connection_timeout_seconds=int(payload["connection_timeout_seconds"]) if "connection_timeout_seconds" in payload else None,
                         auto_adjust_connections=bool(payload["auto_adjust_connections"]) if "auto_adjust_connections" in payload else None,
                     )
+                    if updated and updated.id in self.engine.bandwidth_manager._active_jobs:
+                        self.engine.bandwidth_manager.register_active_job(
+                            updated.id, updated.priority, updated.speed_limit_bps
+                        )
                     if not updated:
                         await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"}, allowed_origin)
                         return
@@ -245,13 +389,32 @@ class LocalIPCServer:
                         self.engine.restart_job(job_id)
                     elif action == "retry-chunks":
                         self.engine.retry_failed_chunks(job_id)
+                    elif action == "duplicate-resolve":
+                        payload = json.loads(body_raw.decode("utf-8") or "{}")
+                        dup_act = str(payload.get("action") or "rename")
+                        if dup_act not in ("skip", "rename", "replace", "keep_both"):
+                            await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid duplicate resolution action"}, allowed_origin)
+                            return
+                        resolved_job = self.engine.resolve_duplicate(job_id, DuplicateAction(dup_act))
+                        if not resolved_job:
+                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found or cannot resolve"}, allowed_origin)
+                            return
+                        await self._send_json(writer, HTTPStatus.OK, {"status": "ok", "job": asdict(resolved_job)}, allowed_origin)
+                        return
+                    elif action == "undo-organize":
+                        ok, detail, job = self.engine.undo_organization(job_id)
+                        if not ok:
+                            await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": detail}, allowed_origin)
+                            return
+                        await self._send_json(writer, HTTPStatus.OK, {"status": "ok", "restored_path": detail, "job": asdict(job) if job else None}, allowed_origin)
+                        return
                     elif action in ("open-file", "open-folder"):
                         job = self.store.get_job(job_id)
                         if not job:
                             await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"}, allowed_origin)
                             return
                         try:
-                            target_file = resolve_confined_path(job.destination_dir, job.filename)
+                            target_file = Path(job.organized_path) if job.organized_path else resolve_confined_path(job.destination_dir, job.filename)
                         except ValueError as err:
                             await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(err)}, allowed_origin)
                             return
@@ -297,6 +460,7 @@ class LocalIPCServer:
         await writer.drain()
 
     async def serve_forever(self) -> None:
+        self.engine.recover_interrupted_jobs()
         server = await asyncio.start_server(self.handle_connection, self.host, self.port)
         async with server:
             await server.serve_forever()

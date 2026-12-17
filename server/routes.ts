@@ -109,7 +109,12 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       .prepare('SELECT id, name, platform, token_prefix, engine_version, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC')
       .all();
     const jobs = db
-      .prepare('SELECT * FROM download_jobs ORDER BY queue_position ASC, created_at DESC')
+      .prepare(`
+        SELECT * FROM download_jobs
+        ORDER BY queue_position ASC,
+          CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+          created_at DESC
+      `)
       .all();
     const chunksByJob = getChunksGroupedByJob();
     const eventsByJob = getEventsGroupedByJob();
@@ -117,8 +122,25 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     const history = db
       .prepare('SELECT * FROM download_history ORDER BY recorded_at DESC LIMIT 200')
       .all();
+    const organizationHistory = db
+      .prepare('SELECT * FROM organization_history ORDER BY moved_at DESC LIMIT 100')
+      .all();
+    const bandwidthHistory = db
+      .prepare('SELECT * FROM bandwidth_telemetry ORDER BY id DESC LIMIT 120')
+      .all()
+      .reverse();
 
-    res.json({ settings, devices, jobs, chunksByJob, eventsByJob, samplesByJob, history });
+    res.json({
+      settings,
+      devices,
+      jobs,
+      chunksByJob,
+      eventsByJob,
+      samplesByJob,
+      history,
+      organizationHistory,
+      bandwidthHistory,
+    });
   });
 
   router.post('/inspect', async (req, res) => {
@@ -157,7 +179,12 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
 
   router.get('/jobs', (_req, res) => {
     const jobs = db
-      .prepare('SELECT * FROM download_jobs ORDER BY queue_position ASC, created_at DESC')
+      .prepare(`
+        SELECT * FROM download_jobs
+        ORDER BY queue_position ASC,
+          CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+          created_at DESC
+      `)
       .all();
     res.json({
       jobs,
@@ -266,16 +293,48 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     const rawSched = typeof req.body?.scheduled_for === 'string' ? req.body.scheduled_for.trim() : '';
     const scheduledFor = rawSched && !Number.isNaN(Date.parse(rawSched)) ? rawSched : null;
 
+    const rawPriority = typeof req.body?.priority === 'string' ? req.body.priority.toLowerCase() : String(settings.default_priority || 'normal');
+    const priority = ['high', 'normal', 'low'].includes(rawPriority) ? rawPriority : 'normal';
+    const source = typeof req.body?.source === 'string' && req.body.source.trim() ? req.body.source.trim().slice(0, 40) : 'manual';
+    const category =
+      typeof req.body?.category === 'string' && ['Documents', 'Images', 'Videos', 'Audio', 'Software', 'Archives', 'Other'].includes(req.body.category)
+        ? req.body.category
+        : null;
+    const rawDupAction = typeof req.body?.duplicate_action === 'string' ? req.body.duplicate_action.toLowerCase() : String(settings.duplicate_policy || 'ask');
+    const duplicateAction = ['ask', 'skip', 'rename', 'replace', 'keep_both'].includes(rawDupAction) ? rawDupAction : 'ask';
+
+    const maxQueued = clampInt(Number(settings.max_queued_downloads ?? 200), 1, 2000, 200);
+    const queuedCountRow = db
+      .prepare("SELECT COUNT(*) as cnt FROM download_jobs WHERE status IN ('queued', 'paused')")
+      .get() as { cnt: number };
+    if (queuedCountRow.cnt >= maxQueued) {
+      res.status(409).json({
+        error: `Queue capacity limit reached (${maxQueued} queued/paused downloads). Adjust Queue Capacity or clear old tasks.`,
+      });
+      return;
+    }
+
+    let duplicateStatus = 'none';
     if (settings?.detect_duplicates && !req.body?.allow_duplicate) {
       const existing = db
         .prepare("SELECT id, filename, status FROM download_jobs WHERE url = ? AND status IN ('queued', 'downloading', 'paused') LIMIT 1")
         .get(check.url.href) as { id: string; filename: string; status: string } | undefined;
       if (existing) {
-        res.status(409).json({
-          error: `Duplicate download detected (${existing.filename} is currently ${existing.status}).`,
-          duplicateJob: existing,
-        });
-        return;
+        if (duplicateAction === 'skip') {
+          res.status(409).json({
+            error: `Duplicate download skipped (${existing.filename} is currently ${existing.status}).`,
+            duplicateJob: existing,
+          });
+          return;
+        }
+        if (duplicateAction === 'ask') {
+          res.status(409).json({
+            error: `Duplicate download detected (${existing.filename} is currently ${existing.status}).`,
+            duplicateJob: existing,
+          });
+          return;
+        }
+        duplicateStatus = 'resolved';
       }
     }
 
@@ -301,8 +360,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         speed_limit_kbps, auto_adjust_connections, constraint_notice,
         total_bytes, downloaded_bytes, speed_bps, active_connections,
         supports_ranges, media_protocol, queue_position, scheduled_for,
-        device_id, execution_target, expected_sha256, started_at, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        device_id, execution_target, expected_sha256,
+        priority, source, category, organized_path, original_path, duplicate_status, duplicate_action,
+        started_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
       check.url.href,
@@ -331,6 +392,13 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       deviceId,
       executionTarget,
       expectedSha256,
+      priority,
+      source,
+      category,
+      null,
+      null,
+      duplicateStatus,
+      duplicateAction,
       now,
       now,
       now
@@ -339,7 +407,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     recordJobEvent(
       id,
       'job_created',
-      `Registered with ${profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'} profile (${chunkMode}, ${effectiveChunks} connections)`
+      `Registered [${priority.toUpperCase()} priority] with ${profile === 'max_speed' ? 'Maximum Speed' : 'Balanced'} profile (${chunkMode}, ${effectiveChunks} connections)`
     );
 
     const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(id);
@@ -399,13 +467,26 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       constraintNotice = null;
     }
 
+    const priority =
+      typeof req.body?.priority === 'string' && ['high', 'normal', 'low'].includes(req.body.priority)
+        ? req.body.priority
+        : String(existing.priority || 'normal');
+    const category =
+      typeof req.body?.category === 'string' && ['Documents', 'Images', 'Videos', 'Audio', 'Software', 'Archives', 'Other'].includes(req.body.category)
+        ? req.body.category
+        : (existing.category as string | null);
+    const duplicateAction =
+      typeof req.body?.duplicate_action === 'string' && ['ask', 'skip', 'rename', 'replace', 'keep_both'].includes(req.body.duplicate_action)
+        ? req.body.duplicate_action
+        : String(existing.duplicate_action || 'ask');
+
     const now = new Date().toISOString();
     db.prepare(`
       UPDATE download_jobs
       SET profile = ?, chunk_mode = ?, requested_chunks = ?, effective_chunks = ?,
           chunk_size_mode = ?, manual_chunk_size_kb = ?, max_retries = ?,
           connection_timeout_seconds = ?, speed_limit_kbps = ?, auto_adjust_connections = ?,
-          constraint_notice = ?, updated_at = ?
+          constraint_notice = ?, priority = ?, category = ?, duplicate_action = ?, updated_at = ?
       WHERE id = ?
     `).run(
       profile,
@@ -419,11 +500,14 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       speedLimitKbps,
       autoAdjust,
       constraintNotice,
+      priority,
+      category,
+      duplicateAction,
       now,
       req.params.id
     );
 
-    recordJobEvent(req.params.id, 'config_updated', constraintNotice || `Updated chunk configuration (${chunkMode}, ${requestedChunks} conn)`);
+    recordJobEvent(req.params.id, 'config_updated', constraintNotice || `Updated configuration (${chunkMode}, ${requestedChunks} conn, priority=${priority})`);
 
     const updated = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id);
     broadcast('job.updated', updated);
@@ -489,6 +573,11 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     const errorMessage = typeof req.body?.error_message === 'string' ? req.body.error_message : (existing.error_message as string | null);
     const supportsRanges = typeof req.body?.supports_ranges === 'boolean' ? (req.body.supports_ranges ? 1 : 0) : (existing.supports_ranges as number);
 
+    const category = typeof req.body?.category === 'string' ? req.body.category.slice(0, 40) : (existing.category as string | null);
+    const organizedPath = typeof req.body?.organized_path === 'string' ? req.body.organized_path.slice(0, 512) : (existing.organized_path as string | null);
+    const originalPath = typeof req.body?.original_path === 'string' ? req.body.original_path.slice(0, 512) : (existing.original_path as string | null);
+    const duplicateStatus = typeof req.body?.duplicate_status === 'string' ? req.body.duplicate_status.slice(0, 24) : String(existing.duplicate_status || 'none');
+
     const now = new Date().toISOString();
     const completedAt = nextStatus === 'completed' ? now : (existing.completed_at as string | null);
 
@@ -500,6 +589,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
           health_status = ?, verification_status = ?, retry_count = ?, failure_count = ?,
           active_connections = ?, effective_chunks = ?, constraint_notice = ?,
           supports_ranges = ?, actual_sha256 = ?, error_message = ?,
+          category = ?, organized_path = ?, original_path = ?, duplicate_status = ?,
           updated_at = ?, completed_at = ?
       WHERE id = ?
     `).run(
@@ -523,16 +613,46 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       supportsRanges,
       actualSha256,
       errorMessage,
+      category,
+      organizedPath,
+      originalPath,
+      duplicateStatus,
       now,
       completedAt,
       req.params.id
     );
+
+    if (organizedPath && organizedPath !== existing.organized_path && category) {
+      db.prepare(`
+        INSERT INTO organization_history (id, job_id, filename, category, original_path, organized_path, matched_rule, duplicate_action, undone, moved_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      `).run(
+        `org_${crypto.randomUUID().slice(0, 10)}`,
+        req.params.id,
+        existing.filename,
+        category,
+        originalPath || `${existing.destination_dir}/${existing.filename}`,
+        organizedPath,
+        typeof req.body?.matched_rule === 'string' ? req.body.matched_rule : null,
+        typeof req.body?.duplicate_action === 'string' ? req.body.duplicate_action : null,
+        now
+      );
+    }
 
     if (nextStatus === 'downloading' || (typeof req.body?.speed_bps === 'number' && req.body.speed_bps > 0)) {
       db.prepare(`
         INSERT INTO download_speed_samples (job_id, speed_bps, downloaded_bytes, active_connections, recorded_at)
         VALUES (?, ?, ?, ?, ?)
       `).run(req.params.id, speedBps, downloadedBytes, activeConns, now);
+
+      const agg = db
+        .prepare("SELECT COALESCE(SUM(speed_bps), 0) as total_speed, COUNT(*) as active_cnt FROM download_jobs WHERE status = 'downloading'")
+        .get() as { total_speed: number; active_cnt: number };
+      const curSettings = db.prepare('SELECT speed_limit_kbps FROM app_settings WHERE id = 1').get() as { speed_limit_kbps: number } | undefined;
+      db.prepare(`
+        INSERT INTO bandwidth_telemetry (total_speed_bps, active_downloads, effective_limit_kbps, active_rule, recorded_at)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(agg.total_speed, agg.active_cnt, curSettings?.speed_limit_kbps || 0, null, now);
     }
 
     if (typeof req.body?.event_message === 'string' && req.body.event_message.trim()) {
@@ -727,6 +847,116 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ job: updated });
   });
 
+  router.post('/jobs/reorder', (req, res) => {
+    const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds.map(String) : null;
+    if (!orderedIds || orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required' });
+      return;
+    }
+    const tx = db.transaction((ids: string[]) => {
+      let pos = 1;
+      const seen = new Set<string>();
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          db.prepare('UPDATE download_jobs SET queue_position = ? WHERE id = ?').run(pos++, id);
+          seen.add(id);
+        }
+      }
+      const rest = db.prepare('SELECT id FROM download_jobs ORDER BY queue_position ASC').all() as Array<{ id: string }>;
+      for (const row of rest) {
+        if (!seen.has(row.id)) {
+          db.prepare('UPDATE download_jobs SET queue_position = ? WHERE id = ?').run(pos++, row.id);
+        }
+      }
+    });
+    tx(orderedIds);
+    const jobs = db.prepare('SELECT * FROM download_jobs ORDER BY queue_position ASC').all();
+    broadcast('queue.reordered', { orderedIds });
+    res.json({ jobs });
+  });
+
+  router.post('/queue/action', (req, res) => {
+    const action = req.body?.action;
+    const now = new Date().toISOString();
+    if (action === 'pause_queue') {
+      db.prepare('UPDATE app_settings SET queue_paused = 1, updated_at = ? WHERE id = 1').run(now);
+      db.prepare("UPDATE download_jobs SET status = 'paused', speed_bps = 0, active_connections = 0, updated_at = ? WHERE status = 'downloading'").run(now);
+      const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();
+      broadcast('settings.updated', settings);
+      res.json({ status: 'ok', queue_paused: true, settings });
+      return;
+    }
+    if (action === 'resume_queue') {
+      db.prepare('UPDATE app_settings SET queue_paused = 0, updated_at = ? WHERE id = 1').run(now);
+      db.prepare("UPDATE download_jobs SET status = 'queued', updated_at = ? WHERE status = 'paused'").run(now);
+      const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();
+      broadcast('settings.updated', settings);
+      res.json({ status: 'ok', queue_paused: false, settings });
+      return;
+    }
+    if (action === 'clear_completed') {
+      const info = db.prepare("DELETE FROM download_jobs WHERE status = 'completed'").run();
+      broadcast('queue.cleared', { status: 'completed', count: info.changes });
+      res.json({ status: 'ok', cleared: info.changes });
+      return;
+    }
+    if (action === 'clear_failed') {
+      const info = db.prepare("DELETE FROM download_jobs WHERE status IN ('failed', 'cancelled')").run();
+      broadcast('queue.cleared', { status: 'failed', count: info.changes });
+      res.json({ status: 'ok', cleared: info.changes });
+      return;
+    }
+    res.status(400).json({ error: 'Unsupported queue action' });
+  });
+
+  router.post('/jobs/:id/duplicate-resolve', (req, res) => {
+    const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+    if (!job) {
+      res.status(404).json({ error: 'Job not found' });
+      return;
+    }
+    const action = req.body?.action;
+    if (!['skip', 'rename', 'replace', 'keep_both'].includes(action)) {
+      res.status(400).json({ error: 'action must be skip, rename, replace, or keep_both' });
+      return;
+    }
+    const now = new Date().toISOString();
+    let nextFilename = String(job.filename);
+    if ((action === 'rename' || action === 'keep_both') && !/ \(\d+\)(\.[^.]+)?$/.test(nextFilename)) {
+      const dot = nextFilename.lastIndexOf('.');
+      nextFilename = dot > 0 ? `${nextFilename.slice(0, dot)} (1)${nextFilename.slice(dot)}` : `${nextFilename} (1)`;
+    }
+    db.prepare(`
+      UPDATE download_jobs
+      SET filename = ?, duplicate_action = ?, duplicate_status = 'resolved',
+          constraint_notice = ?, updated_at = ?
+      WHERE id = ?
+    `).run(nextFilename, action, `Duplicate resolved via ${action}`, now, req.params.id);
+    recordJobEvent(req.params.id, 'duplicate_resolved', `Duplicate conflict resolved (${action})`);
+    const updated = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id);
+    broadcast('job.updated', updated);
+    res.json({ job: updated });
+  });
+
+  router.post('/jobs/:id/undo-organize', (req, res) => {
+    const job = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
+    if (!job) {
+      res.status(404).json({ error: 'Job not found' });
+      return;
+    }
+    const now = new Date().toISOString();
+    db.prepare('UPDATE organization_history SET undone = 1 WHERE job_id = ?').run(req.params.id);
+    db.prepare(`
+      UPDATE download_jobs
+      SET organized_path = original_path, constraint_notice = 'File organization undone', updated_at = ?
+      WHERE id = ?
+    `).run(now, req.params.id);
+    recordJobEvent(req.params.id, 'organization_undone', 'Reverted automatic file organization path');
+    const updated = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id);
+    broadcast('job.updated', updated);
+    res.json({ job: updated });
+  });
+
   router.delete('/jobs/:id', (req, res) => {
     const info = db.prepare('DELETE FROM download_jobs WHERE id = ?').run(req.params.id);
     if (info.changes === 0) {
@@ -867,6 +1097,76 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         typeof req.body?.browser_capture_enabled === 'boolean'
           ? (req.body.browser_capture_enabled ? 1 : 0)
           : current.browser_capture_enabled,
+      max_queued_downloads: clampInt(req.body?.max_queued_downloads, 1, 2000, Number(current.max_queued_downloads || 200)),
+      default_priority:
+        typeof req.body?.default_priority === 'string' && ['high', 'normal', 'low'].includes(req.body.default_priority)
+          ? req.body.default_priority
+          : (current.default_priority || 'normal'),
+      auto_start_queue:
+        typeof req.body?.auto_start_queue === 'boolean'
+          ? (req.body.auto_start_queue ? 1 : 0)
+          : Number(current.auto_start_queue ?? 1),
+      queue_paused:
+        typeof req.body?.queue_paused === 'boolean'
+          ? (req.body.queue_paused ? 1 : 0)
+          : Number(current.queue_paused ?? 0),
+      max_total_connections: clampInt(req.body?.max_total_connections, 1, 256, Number(current.max_total_connections || 64)),
+      schedule_pause_outside_window:
+        typeof req.body?.schedule_pause_outside_window === 'boolean'
+          ? (req.body.schedule_pause_outside_window ? 1 : 0)
+          : Number(current.schedule_pause_outside_window ?? 1),
+      bandwidth_allocation_mode:
+        req.body?.bandwidth_allocation_mode === 'equal' || req.body?.bandwidth_allocation_mode === 'priority'
+          ? req.body.bandwidth_allocation_mode
+          : (current.bandwidth_allocation_mode || 'priority'),
+      bandwidth_schedules_json: Array.isArray(req.body?.bandwidth_schedules)
+        ? JSON.stringify(req.body.bandwidth_schedules.slice(0, 32))
+        : typeof req.body?.bandwidth_schedules_json === 'string'
+          ? req.body.bandwidth_schedules_json.slice(0, 16000)
+          : (current.bandwidth_schedules_json || '[]'),
+      android_wifi_only:
+        typeof req.body?.android_wifi_only === 'boolean'
+          ? (req.body.android_wifi_only ? 1 : 0)
+          : Number(current.android_wifi_only ?? 0),
+      android_allow_mobile_data:
+        typeof req.body?.android_allow_mobile_data === 'boolean'
+          ? (req.body.android_allow_mobile_data ? 1 : 0)
+          : Number(current.android_allow_mobile_data ?? 1),
+      android_pause_on_metered:
+        typeof req.body?.android_pause_on_metered === 'boolean'
+          ? (req.body.android_pause_on_metered ? 1 : 0)
+          : Number(current.android_pause_on_metered ?? 0),
+      android_background_execution:
+        typeof req.body?.android_background_execution === 'boolean'
+          ? (req.body.android_background_execution ? 1 : 0)
+          : Number(current.android_background_execution ?? 1),
+      auto_organize_enabled:
+        typeof req.body?.auto_organize_enabled === 'boolean'
+          ? (req.body.auto_organize_enabled ? 1 : 0)
+          : Number(current.auto_organize_enabled ?? 1),
+      organization_naming_pattern:
+        typeof req.body?.organization_naming_pattern === 'string' && req.body.organization_naming_pattern.trim()
+          ? req.body.organization_naming_pattern.trim().slice(0, 120)
+          : (current.organization_naming_pattern || '{filename}'),
+      duplicate_policy:
+        typeof req.body?.duplicate_policy === 'string' && ['ask', 'skip', 'rename', 'replace', 'keep_both'].includes(req.body.duplicate_policy)
+          ? req.body.duplicate_policy
+          : (current.duplicate_policy || 'rename'),
+      category_folders_json:
+        req.body?.category_folders && typeof req.body.category_folders === 'object'
+          ? JSON.stringify(req.body.category_folders)
+          : typeof req.body?.category_folders_json === 'string'
+            ? req.body.category_folders_json.slice(0, 4000)
+            : (current.category_folders_json || '{"Documents":"Documents","Images":"Images","Videos":"Videos","Audio":"Audio","Software":"Software","Archives":"Archives","Other":"Other"}'),
+      organization_rules_json: Array.isArray(req.body?.organization_rules)
+        ? JSON.stringify(req.body.organization_rules.slice(0, 64))
+        : typeof req.body?.organization_rules_json === 'string'
+          ? req.body.organization_rules_json.slice(0, 16000)
+          : (current.organization_rules_json || '[]'),
+      sync_device_paths:
+        typeof req.body?.sync_device_paths === 'boolean'
+          ? (req.body.sync_device_paths ? 1 : 0)
+          : Number(current.sync_device_paths ?? 0),
       updated_at: new Date().toISOString(),
     };
 
@@ -898,6 +1198,24 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         creator_github_url = @creator_github_url,
         clipboard_watch_enabled = @clipboard_watch_enabled,
         browser_capture_enabled = @browser_capture_enabled,
+        max_queued_downloads = @max_queued_downloads,
+        default_priority = @default_priority,
+        auto_start_queue = @auto_start_queue,
+        queue_paused = @queue_paused,
+        max_total_connections = @max_total_connections,
+        schedule_pause_outside_window = @schedule_pause_outside_window,
+        bandwidth_allocation_mode = @bandwidth_allocation_mode,
+        bandwidth_schedules_json = @bandwidth_schedules_json,
+        android_wifi_only = @android_wifi_only,
+        android_allow_mobile_data = @android_allow_mobile_data,
+        android_pause_on_metered = @android_pause_on_metered,
+        android_background_execution = @android_background_execution,
+        auto_organize_enabled = @auto_organize_enabled,
+        organization_naming_pattern = @organization_naming_pattern,
+        duplicate_policy = @duplicate_policy,
+        category_folders_json = @category_folders_json,
+        organization_rules_json = @organization_rules_json,
+        sync_device_paths = @sync_device_paths,
         updated_at = @updated_at
       WHERE id = 1
     `).run(next);
@@ -905,6 +1223,157 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     const updated = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();
     broadcast('settings.updated', updated);
     res.json({ settings: updated });
+  });
+
+  router.get('/bandwidth/history', (_req, res) => {
+    const samples = db.prepare('SELECT * FROM bandwidth_telemetry ORDER BY id DESC LIMIT 120').all().reverse();
+    res.json({ samples });
+  });
+
+  router.get('/organization/history', (_req, res) => {
+    const history = db.prepare('SELECT * FROM organization_history ORDER BY moved_at DESC LIMIT 100').all();
+    res.json({ history });
+  });
+
+  router.get('/sync/snapshot', (req, res) => {
+    const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
+    const includeLocalPaths = req.query.includeLocalPaths === 'true' && Boolean(settings?.sync_device_paths);
+    const portableSettings = { ...settings };
+    if (!includeLocalPaths) {
+      delete portableSettings.default_download_dir;
+      delete portableSettings.local_engine_url;
+    }
+    const jobs = db
+      .prepare('SELECT * FROM download_jobs ORDER BY queue_position ASC, created_at DESC LIMIT 200')
+      .all();
+    res.json({
+      generatedAt: new Date().toISOString(),
+      settings: portableSettings,
+      jobs,
+    });
+  });
+
+  router.post('/sync/merge', (req, res) => {
+    const currentSettings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
+    const incomingSettings = req.body?.settings as Record<string, unknown> | undefined;
+    const incomingJobs = Array.isArray(req.body?.jobs) ? (req.body.jobs as Array<Record<string, unknown>>) : [];
+
+    let settingsApplied = false;
+    let settingsConflictReason: string | null = null;
+
+    if (incomingSettings && typeof incomingSettings.updated_at === 'string') {
+      const curTs = Date.parse(String(currentSettings.updated_at || '')) || 0;
+      const incTs = Date.parse(incomingSettings.updated_at) || 0;
+      if (incTs > curTs) {
+        const allowPaths = Boolean(currentSettings.sync_device_paths);
+        const now = new Date().toISOString();
+        db.prepare(`
+          UPDATE app_settings SET
+            default_profile = COALESCE(?, default_profile),
+            max_concurrent_downloads = COALESCE(?, max_concurrent_downloads),
+            speed_limit_kbps = COALESCE(?, speed_limit_kbps),
+            bandwidth_allocation_mode = COALESCE(?, bandwidth_allocation_mode),
+            bandwidth_schedules_json = COALESCE(?, bandwidth_schedules_json),
+            auto_organize_enabled = COALESCE(?, auto_organize_enabled),
+            organization_naming_pattern = COALESCE(?, organization_naming_pattern),
+            duplicate_policy = COALESCE(?, duplicate_policy),
+            category_folders_json = COALESCE(?, category_folders_json),
+            organization_rules_json = COALESCE(?, organization_rules_json),
+            theme_mode = COALESCE(?, theme_mode),
+            default_download_dir = CASE WHEN ? = 1 AND ? IS NOT NULL THEN ? ELSE default_download_dir END,
+            updated_at = ?
+          WHERE id = 1
+        `).run(
+          incomingSettings.default_profile === 'balanced' || incomingSettings.default_profile === 'max_speed' ? incomingSettings.default_profile : null,
+          typeof incomingSettings.max_concurrent_downloads === 'number' ? clampInt(incomingSettings.max_concurrent_downloads, 1, 12, Number(currentSettings.max_concurrent_downloads)) : null,
+          typeof incomingSettings.speed_limit_kbps === 'number' ? clampInt(incomingSettings.speed_limit_kbps, 0, 10_000_000, Number(currentSettings.speed_limit_kbps)) : null,
+          incomingSettings.bandwidth_allocation_mode === 'equal' || incomingSettings.bandwidth_allocation_mode === 'priority' ? incomingSettings.bandwidth_allocation_mode : null,
+          typeof incomingSettings.bandwidth_schedules_json === 'string' ? incomingSettings.bandwidth_schedules_json : null,
+          typeof incomingSettings.auto_organize_enabled === 'number' ? (incomingSettings.auto_organize_enabled ? 1 : 0) : null,
+          typeof incomingSettings.organization_naming_pattern === 'string' ? incomingSettings.organization_naming_pattern.slice(0, 120) : null,
+          typeof incomingSettings.duplicate_policy === 'string' ? incomingSettings.duplicate_policy : null,
+          typeof incomingSettings.category_folders_json === 'string' ? incomingSettings.category_folders_json : null,
+          typeof incomingSettings.organization_rules_json === 'string' ? incomingSettings.organization_rules_json : null,
+          typeof incomingSettings.theme_mode === 'string' ? incomingSettings.theme_mode : null,
+          allowPaths ? 1 : 0,
+          typeof incomingSettings.default_download_dir === 'string' ? sanitizeDirectoryPath(incomingSettings.default_download_dir) : null,
+          typeof incomingSettings.default_download_dir === 'string' ? sanitizeDirectoryPath(incomingSettings.default_download_dir) : null,
+          now
+        );
+        settingsApplied = true;
+      } else {
+        settingsConflictReason = 'Ignored stale settings snapshot (local timestamp is newer or equal)';
+      }
+    }
+
+    let mergedJobs = 0;
+    let skippedStaleOrDuplicate = 0;
+    for (const inc of incomingJobs) {
+      const id = typeof inc.id === 'string' ? inc.id.slice(0, 64) : '';
+      const rawUrl = typeof inc.url === 'string' ? inc.url : '';
+      if (!id || !rawUrl || !/^https?:\/\//i.test(rawUrl)) {
+        skippedStaleOrDuplicate++;
+        continue;
+      }
+      const existingById = db.prepare('SELECT id, updated_at, status FROM download_jobs WHERE id = ?').get(id) as
+        | { id: string; updated_at: string; status: string }
+        | undefined;
+      if (existingById) {
+        const curJobTs = Date.parse(existingById.updated_at || '') || 0;
+        const incJobTs = Date.parse(String(inc.updated_at || '')) || 0;
+        if (incJobTs <= curJobTs) {
+          skippedStaleOrDuplicate++;
+          continue;
+        }
+        const nextStatus = typeof inc.status === 'string' ? inc.status : existingById.status;
+        db.prepare('UPDATE download_jobs SET status = ?, priority = COALESCE(?, priority), updated_at = ? WHERE id = ?').run(
+          nextStatus,
+          typeof inc.priority === 'string' && ['high', 'normal', 'low'].includes(inc.priority) ? inc.priority : null,
+          new Date().toISOString(),
+          id
+        );
+        mergedJobs++;
+      } else {
+        const dupActive = db
+          .prepare("SELECT id FROM download_jobs WHERE url = ? AND status IN ('queued', 'downloading', 'paused') LIMIT 1")
+          .get(rawUrl);
+        if (dupActive) {
+          skippedStaleOrDuplicate++;
+          continue;
+        }
+        const now = new Date().toISOString();
+        const maxPos = db.prepare('SELECT COALESCE(MAX(queue_position), 0) as maxPos FROM download_jobs').get() as { maxPos: number };
+        db.prepare(`
+          INSERT INTO download_jobs (
+            id, url, filename, destination_dir, profile, status, priority, source,
+            queue_position, device_id, execution_target, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'queued', ?, 'sync', ?, 'dev-web-console', 'device_queue', ?, ?)
+        `).run(
+          id,
+          rawUrl,
+          sanitizeFilename(String(inc.filename || 'download.bin')),
+          String(currentSettings.default_download_dir || '~/Downloads/TurboFetch'),
+          inc.profile === 'balanced' ? 'balanced' : 'max_speed',
+          typeof inc.priority === 'string' && ['high', 'normal', 'low'].includes(inc.priority) ? inc.priority : 'normal',
+          maxPos.maxPos + 1,
+          now,
+          now
+        );
+        mergedJobs++;
+      }
+    }
+
+    const updatedSettings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();
+    if (settingsApplied || mergedJobs > 0) {
+      broadcast('sync.merged', { settingsApplied, mergedJobs });
+    }
+    res.json({
+      settingsApplied,
+      settingsConflictReason,
+      mergedJobs,
+      skippedStaleOrDuplicate,
+      settings: updatedSettings,
+    });
   });
 
   router.get('/analytics', (_req, res) => {
@@ -950,19 +1419,27 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       openapi: '3.1.0',
       info: {
         title: 'TurboFetch Control Plane API',
-        version: '1.2.0',
-        description: 'Direct-to-device download orchestration API with Automatic/Manual chunk management, 8-state chunk telemetry, and SHA-256 verification. Never acts as a file proxy.',
+        version: '1.3.0',
+        description: 'Direct-to-device download orchestration API with Smart Queue, Bandwidth Control, File Organization, Automatic/Manual chunk management, and SHA-256 verification. Never acts as a file proxy.',
       },
       paths: {
         '/api/v1/health': { get: { summary: 'Service health check' } },
         '/api/v1/inspect': { post: { summary: 'SSRF-guarded URL validation & protocol detection' } },
-        '/api/v1/jobs': { get: { summary: 'List download jobs, chunks, events, and speed samples' }, post: { summary: 'Register download job' } },
-        '/api/v1/jobs/{id}/config': { patch: { summary: 'Safely update chunk/connection config without breaking completed chunks' } },
+        '/api/v1/jobs': { get: { summary: 'List download jobs, chunks, events, and speed samples' }, post: { summary: 'Register download job with queue priority and organization metadata' } },
+        '/api/v1/jobs/reorder': { post: { summary: 'Persist drag-and-drop queue ordering' } },
+        '/api/v1/queue/action': { post: { summary: 'Pause queue, resume queue, or clear completed/failed items' } },
+        '/api/v1/jobs/{id}/config': { patch: { summary: 'Safely update chunk/connection config, priority, or category without breaking completed chunks' } },
         '/api/v1/jobs/{id}/chunks/retry': { post: { summary: 'Independently retry failed chunks' } },
+        '/api/v1/jobs/{id}/duplicate-resolve': { post: { summary: 'Resolve pending duplicate file conflict (skip, rename, replace, keep_both)' } },
+        '/api/v1/jobs/{id}/undo-organize': { post: { summary: 'Undo automatic file move and log reversal' } },
         '/api/v1/jobs/{id}': { patch: { summary: 'Sync transfer, speed samples, and chunk metrics' }, delete: { summary: 'Delete job' } },
         '/api/v1/jobs/{id}/action': { post: { summary: 'Pause, resume, retry, restart, cancel, or reorder queue' } },
         '/api/v1/devices': { get: { summary: 'List paired devices' }, post: { summary: 'Register device & issue token' } },
-        '/api/v1/settings': { get: { summary: 'Fetch user preferences' }, patch: { summary: 'Update engine, chunk mode, and profile settings' } },
+        '/api/v1/settings': { get: { summary: 'Fetch user preferences' }, patch: { summary: 'Update engine, queue, bandwidth, organization, and theme settings' } },
+        '/api/v1/bandwidth/history': { get: { summary: 'Query bandwidth telemetry history' } },
+        '/api/v1/organization/history': { get: { summary: 'Query file organization move log' } },
+        '/api/v1/sync/snapshot': { get: { summary: 'Export portable cross-device settings and queue snapshot' } },
+        '/api/v1/sync/merge': { post: { summary: 'Merge cross-device snapshot with timestamp conflict protection' } },
         '/api/v1/analytics': { get: { summary: 'Query aggregated transfer and historical speed statistics' } },
       },
     });

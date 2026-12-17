@@ -28,6 +28,62 @@ export type ExecutionTarget =
   | 'device_queue'
   | 'browser_single_stream';
 
+export type QueuePriority = 'high' | 'normal' | 'low';
+export type DuplicateAction = 'ask' | 'skip' | 'rename' | 'replace' | 'keep_both';
+export type BandwidthAllocationMode = 'equal' | 'priority';
+export type FileCategory =
+  | 'Documents'
+  | 'Images'
+  | 'Videos'
+  | 'Audio'
+  | 'Software'
+  | 'Archives'
+  | 'Other';
+
+export interface BandwidthScheduleRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  days: number[]; // 0=Mon..6=Sun
+  start_hhmm: string;
+  end_hhmm: string;
+  action: 'unlimited' | 'limit' | 'pause_queue';
+  limit_kbps: number;
+}
+
+export interface OrganizationRule {
+  id: string;
+  name: string;
+  match_type: 'extension' | 'keyword' | 'domain';
+  pattern: string;
+  target_category: FileCategory;
+  target_subfolder?: string;
+  enabled: boolean;
+  priority: number;
+}
+
+export interface OrganizationHistoryRecord {
+  id: string;
+  job_id: string;
+  filename: string;
+  category: string;
+  original_path: string;
+  organized_path: string;
+  matched_rule: string | null;
+  duplicate_action: string | null;
+  undone: number;
+  moved_at: string;
+}
+
+export interface BandwidthTelemetryRecord {
+  id: number;
+  total_speed_bps: number;
+  active_downloads: number;
+  effective_limit_kbps: number;
+  active_rule: string | null;
+  recorded_at: string;
+}
+
 export type ScreenId =
   | 'dashboard'
   | 'new-download'
@@ -36,8 +92,10 @@ export type ScreenId =
   | 'completed-downloads'
   | 'download-history'
   | 'download-analytics'
-  | 'connection-settings'
   | 'download-profiles'
+  | 'connection-settings'
+  | 'bandwidth-control'
+  | 'file-organization'
   | 'device-management'
   | 'application-settings'
   | 'about';
@@ -132,6 +190,13 @@ export interface DownloadJob {
   device_id: string | null;
   execution_target: ExecutionTarget;
   error_message: string | null;
+  priority?: QueuePriority;
+  source?: string;
+  category?: FileCategory | string | null;
+  organized_path?: string | null;
+  original_path?: string | null;
+  duplicate_status?: string;
+  duplicate_action?: DuplicateAction;
   started_at: string | null;
   created_at: string;
   updated_at: string;
@@ -166,6 +231,24 @@ export interface AppSettings {
   creator_github_url?: string;
   clipboard_watch_enabled?: number;
   browser_capture_enabled?: number;
+  max_queued_downloads?: number;
+  default_priority?: QueuePriority;
+  auto_start_queue?: number;
+  queue_paused?: number;
+  max_total_connections?: number;
+  schedule_pause_outside_window?: number;
+  bandwidth_allocation_mode?: BandwidthAllocationMode;
+  bandwidth_schedules_json?: string;
+  android_wifi_only?: number;
+  android_allow_mobile_data?: number;
+  android_pause_on_metered?: number;
+  android_background_execution?: number;
+  auto_organize_enabled?: number;
+  organization_naming_pattern?: string;
+  duplicate_policy?: DuplicateAction;
+  category_folders_json?: string;
+  organization_rules_json?: string;
+  sync_device_paths?: number;
   updated_at: string;
 }
 

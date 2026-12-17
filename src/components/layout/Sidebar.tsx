@@ -1,9 +1,11 @@
 import React from 'react';
 import {
+  Activity,
   ArrowDownToLine,
   BarChart3,
   CheckSquare,
   ExternalLink,
+  FolderKanban,
   Gauge,
   History,
   Info,
@@ -92,6 +94,8 @@ export function Sidebar({
       items: [
         { id: 'download-profiles', label: 'Download Profiles', Icon: Gauge },
         { id: 'connection-settings', label: 'Connection Settings', Icon: Sliders },
+        { id: 'bandwidth-control', label: 'Bandwidth Control', Icon: Activity },
+        { id: 'file-organization', label: 'File Organization', Icon: FolderKanban },
         { id: 'device-management', label: 'Devices', Icon: Laptop },
       ],
     },

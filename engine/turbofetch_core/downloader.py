@@ -7,7 +7,7 @@ import re
 import socket
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import unquote, urlparse
 
 try:
@@ -16,8 +16,10 @@ except ImportError:  # pragma: no cover
     aiohttp = None  # type: ignore[assignment]
 
 from .adaptive_controller import AdaptiveConnectionController, TelemetrySample
+from .bandwidth_manager import BandwidthManager
 from .local_state import LocalStateStore
 from .models import (
+    BandwidthAllocationMode,
     ChunkEvent,
     ChunkMode,
     ChunkRecord,
@@ -25,9 +27,13 @@ from .models import (
     ChunkStatus,
     DownloadJob,
     DownloadStatus,
+    DuplicateAction,
+    QueuePriority,
     ResourceFingerprint,
     ServerCapabilities,
 )
+from .organizer import FileOrganizer
+from .queue_scheduler import SmartQueueScheduler
 from .telemetry import DownloadMetricsEvent, SpeedTelemetryTracker
 from .verifier import verify_and_finalize_file
 
@@ -85,7 +91,7 @@ def sanitize_filename(name: str) -> str:
 
 
 def resolve_confined_path(destination_dir: str, filename: str) -> Path:
-    base = Path(destination_dir).resolve()
+    base = Path(destination_dir).expanduser().resolve()
     base.mkdir(parents=True, exist_ok=True)
     safe_name = sanitize_filename(filename)
     target = (base / safe_name).resolve()
@@ -106,19 +112,24 @@ class TurboFetchEngine:
         on_progress: Optional[ProgressCallback] = None,
         on_chunk_event: Optional[ChunkEventCallback] = None,
         max_concurrent_downloads: int = 3,
+        scheduler: Optional[SmartQueueScheduler] = None,
+        bandwidth_manager: Optional[BandwidthManager] = None,
+        organizer: Optional[FileOrganizer] = None,
     ) -> None:
         self.state = state_store
         self.on_progress = on_progress
         self.on_chunk_event = on_chunk_event
-        self.max_concurrent_downloads = max(1, min(12, max_concurrent_downloads))
+        self.scheduler = scheduler or SmartQueueScheduler()
+        self.scheduler.update_config(max_concurrent_downloads=max_concurrent_downloads)
+        self.max_concurrent_downloads = self.scheduler.config.max_concurrent_downloads
+        self.bandwidth_manager = bandwidth_manager or BandwidthManager()
+        self.organizer = organizer or FileOrganizer()
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
         self._active_jobs: dict[str, DownloadJob] = {}
         self._trackers: dict[str, SpeedTelemetryTracker] = {}
         self._pause_events: dict[str, asyncio.Event] = {}
         self._controllers: dict[str, AdaptiveConnectionController] = {}
         self._slot_conditions: dict[str, asyncio.Condition] = {}
-        self._job_gate_condition = asyncio.Condition()
-        self._running_job_ids: set[str] = set()
         self._chunk_locks: dict[tuple[str, int], asyncio.Lock] = {}
         self._cancel_flags: set[str] = set()
         self._file_lock = asyncio.Lock()
@@ -205,21 +216,109 @@ class TurboFetchEngine:
         return False
 
     def set_max_concurrent_downloads(self, limit: int) -> None:
-        self.max_concurrent_downloads = max(1, min(12, limit))
+        self.scheduler.update_config(max_concurrent_downloads=limit)
+        self.max_concurrent_downloads = self.scheduler.config.max_concurrent_downloads
 
-    async def _acquire_job_slot(self, job_id: str) -> None:
-        async with self._job_gate_condition:
-            while len(self._running_job_ids) >= self.max_concurrent_downloads and job_id not in self._running_job_ids:
-                if job_id in self._cancel_flags:
-                    return
-                await self._job_gate_condition.wait()
-            if job_id not in self._cancel_flags:
-                self._running_job_ids.add(job_id)
+    async def _acquire_job_slot(self, job_id: str, bypass_schedule: bool = False) -> None:
+        await self.scheduler.acquire_slot(job_id, self._cancel_flags, bypass_schedule=bypass_schedule)
 
     async def _release_job_slot(self, job_id: str) -> None:
-        async with self._job_gate_condition:
-            self._running_job_ids.discard(job_id)
-            self._job_gate_condition.notify_all()
+        await self.scheduler.release_slot(job_id)
+
+    def pause_queue(self) -> None:
+        self.scheduler.update_config(queue_paused=True)
+        for jid in list(self.scheduler.running_ids):
+            self.pause_job(jid)
+
+    def resume_queue(self) -> None:
+        self.scheduler.update_config(queue_paused=False)
+        for job in self.scheduler.list_ordered():
+            if job.status == DownloadStatus.PAUSED:
+                self.resume_job(job.id)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self.scheduler.notify())
+        except RuntimeError:
+            pass
+
+    def reorder_queue(self, ordered_ids: list[str]) -> list[DownloadJob]:
+        ordered = self.scheduler.reorder_jobs(ordered_ids)
+        for job in ordered:
+            self.state.upsert_job(job)
+        return ordered
+
+    def set_job_priority(self, job_id: str, priority: QueuePriority) -> Optional[DownloadJob]:
+        job = self.scheduler.set_priority(job_id, priority)
+        if not job:
+            job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+            if not job:
+                return None
+            job.priority = priority
+            self.scheduler.register_job(job, enforce_limits=False)
+        if job.id in self.bandwidth_manager._active_jobs:
+            self.bandwidth_manager.register_active_job(job.id, job.priority, job.speed_limit_bps)
+        self.state.upsert_job(job)
+        self._emit(job)
+        return job
+
+    def recover_interrupted_jobs(self) -> list[DownloadJob]:
+        stored = self.state.list_jobs()
+        restored = self.scheduler.recover_interrupted_jobs(stored)
+        for job in restored:
+            self.state.upsert_job(job)
+            if self.scheduler.config.auto_start_queue:
+                self.start_job(job)
+        return restored
+
+    def resolve_duplicate(self, job_id: str, action: DuplicateAction) -> Optional[DownloadJob]:
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+        if not job or not job.original_path:
+            return None
+        src = Path(job.original_path)
+        known = self.state.find_completed_with_sha256(exclude_job_id=job.id)
+        outcome = self.organizer.organize_verified_file(
+            src,
+            destination_root=job.destination_dir,
+            filename=job.filename,
+            url=job.url,
+            mime_type=job.content_type,
+            override_category=job.category,
+            duplicate_policy=action,
+            sha256_hex=job.actual_sha256,
+            known_completed_records=known,
+        )
+        if outcome.ok:
+            job.category = outcome.category
+            job.original_path = outcome.original_path
+            job.organized_path = outcome.final_path
+            job.duplicate_status = "resolved"
+            job.duplicate_action = action
+            job.constraint_notice = f"Duplicate resolved ({action.value})"
+            self.state.record_organization(
+                job_id=job.id,
+                filename=job.filename,
+                category=outcome.category,
+                original_path=outcome.original_path,
+                organized_path=outcome.final_path,
+                matched_rule=outcome.matched_rule,
+                duplicate_action=action.value,
+            )
+            self.state.upsert_job(job)
+            self._emit(job)
+        return job
+
+    def undo_organization(self, job_id: str) -> tuple[bool, str, Optional[DownloadJob]]:
+        job = self._active_jobs.get(job_id) or self.state.get_job(job_id)
+        if not job or not job.organized_path or not job.original_path:
+            return False, "No organization record available for this job", job
+        ok, detail = self.organizer.undo_move(job.organized_path, job.original_path)
+        if ok:
+            job.organized_path = detail
+            job.constraint_notice = f"Organization undone: restored to {detail}"
+            self.state.mark_organization_undone(job.id)
+            self.state.upsert_job(job)
+            self._emit(job)
+        return ok, detail, job
 
     async def probe_server(self, url: str, timeout_seconds: int = 15) -> ServerCapabilities:
         if aiohttp is None:
@@ -307,11 +406,15 @@ class TurboFetchEngine:
         return sanitize_filename(unquote(path_name)) if path_name else "download.bin"
 
     def start_job(self, job: DownloadJob) -> asyncio.Task[None]:
+        existing_task = self._active_tasks.get(job.id)
+        if existing_task and not existing_task.done():
+            return existing_task
         self._cancel_flags.discard(job.id)
         event = self._pause_events.setdefault(job.id, asyncio.Event())
         event.set()
         tracker = self._trackers.setdefault(job.id, SpeedTelemetryTracker())
         tracker.mark_started()
+        self.scheduler.register_job(job, enforce_limits=True)
         self._active_jobs[job.id] = job
         self.state.upsert_job(job)
         task = asyncio.create_task(self._run_job(job, tracker))
@@ -510,6 +613,8 @@ class TurboFetchEngine:
             await self._release_job_slot(job.id)
             return
 
+        self.bandwidth_manager.register_active_job(job.id, job.priority, job.speed_limit_bps)
+
         try:
             job.status = DownloadStatus.PROBING
             self.state.upsert_job(job)
@@ -551,7 +656,8 @@ class TurboFetchEngine:
                 chunk_size_mode=job.chunk_size_mode,
                 manual_chunk_size_kb=job.manual_chunk_size_kb,
             )
-            job.effective_chunks = plan.effective_connections
+            budget = self.scheduler.connection_budget_for_job(job)
+            job.effective_chunks = min(plan.effective_connections, budget) if caps.supports_ranges else 1
             if plan.constraint_notice:
                 job.constraint_notice = plan.constraint_notice
             job.health_status = "healthy" if caps.supports_ranges else "single_stream"
@@ -621,6 +727,40 @@ class TurboFetchEngine:
             if not report.ok:
                 raise RuntimeError(report.message)
 
+            known_completed = self.state.find_completed_with_sha256(exclude_job_id=job.id)
+            org_outcome = await asyncio.to_thread(
+                self.organizer.organize_verified_file,
+                target_path,
+                destination_root=job.destination_dir,
+                filename=job.filename,
+                url=job.url,
+                mime_type=job.content_type,
+                override_category=job.category,
+                duplicate_policy=job.duplicate_action if job.duplicate_action != DuplicateAction.ASK else None,
+                sha256_hex=job.actual_sha256,
+                known_completed_records=known_completed,
+            )
+            job.category = org_outcome.category
+            job.original_path = org_outcome.original_path
+            job.organized_path = org_outcome.final_path
+            if org_outcome.duplicate_action_taken == "ask":
+                job.duplicate_status = "detected"
+                job.constraint_notice = org_outcome.error
+            elif org_outcome.duplicate_action_taken:
+                job.duplicate_status = "resolved"
+            if org_outcome.ok and org_outcome.final_path != org_outcome.original_path:
+                self.state.record_organization(
+                    job_id=job.id,
+                    filename=job.filename,
+                    category=org_outcome.category,
+                    original_path=org_outcome.original_path,
+                    organized_path=org_outcome.final_path,
+                    matched_rule=org_outcome.matched_rule,
+                    duplicate_action=org_outcome.duplicate_action_taken,
+                )
+            elif not org_outcome.ok and org_outcome.duplicate_action_taken != "ask":
+                job.constraint_notice = org_outcome.error
+
             job.status = DownloadStatus.COMPLETED
             job.health_status = "healthy"
             job.speed_bps = 0.0
@@ -638,6 +778,7 @@ class TurboFetchEngine:
             self.state.upsert_job(job)
             self._emit(job, [str(exc)])
         finally:
+            self.bandwidth_manager.unregister_active_job(job.id)
             await self._release_job_slot(job.id)
             self._controllers.pop(job.id, None)
 
@@ -809,9 +950,8 @@ class TurboFetchEngine:
                                 self._emit_chunk(job.id, chunk)
                                 return
 
-                            if job.speed_limit_bps and job.speed_limit_bps > 0:
-                                per_worker_bps = max(8192, job.speed_limit_bps // max(1, job.active_connections))
-                                await asyncio.sleep(len(block) / per_worker_bps)
+                            await self.bandwidth_manager.throttle(job.id, len(block))
+                            self.bandwidth_manager.update_job_observed_rate(job.id, job.speed_bps)
 
                             payload = block
                             if job.supports_ranges and job.total_bytes:

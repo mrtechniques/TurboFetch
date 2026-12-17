@@ -47,6 +47,24 @@ export function initDatabase(): void {
       creator_github_url TEXT NOT NULL DEFAULT '',
       clipboard_watch_enabled INTEGER NOT NULL DEFAULT 0,
       browser_capture_enabled INTEGER NOT NULL DEFAULT 0,
+      max_queued_downloads INTEGER NOT NULL DEFAULT 200,
+      default_priority TEXT NOT NULL DEFAULT 'normal',
+      auto_start_queue INTEGER NOT NULL DEFAULT 1,
+      queue_paused INTEGER NOT NULL DEFAULT 0,
+      max_total_connections INTEGER NOT NULL DEFAULT 64,
+      schedule_pause_outside_window INTEGER NOT NULL DEFAULT 1,
+      bandwidth_allocation_mode TEXT NOT NULL DEFAULT 'priority',
+      bandwidth_schedules_json TEXT NOT NULL DEFAULT '[]',
+      android_wifi_only INTEGER NOT NULL DEFAULT 0,
+      android_allow_mobile_data INTEGER NOT NULL DEFAULT 1,
+      android_pause_on_metered INTEGER NOT NULL DEFAULT 0,
+      android_background_execution INTEGER NOT NULL DEFAULT 1,
+      auto_organize_enabled INTEGER NOT NULL DEFAULT 1,
+      organization_naming_pattern TEXT NOT NULL DEFAULT '{filename}',
+      duplicate_policy TEXT NOT NULL DEFAULT 'rename',
+      category_folders_json TEXT NOT NULL DEFAULT '{"Documents":"Documents","Images":"Images","Videos":"Videos","Audio":"Audio","Software":"Software","Archives":"Archives","Other":"Other"}',
+      organization_rules_json TEXT NOT NULL DEFAULT '[]',
+      sync_device_paths INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -115,6 +133,13 @@ export function initDatabase(): void {
       device_id TEXT,
       execution_target TEXT NOT NULL DEFAULT 'device_queue',
       error_message TEXT,
+      priority TEXT NOT NULL DEFAULT 'normal',
+      source TEXT NOT NULL DEFAULT 'manual',
+      category TEXT,
+      organized_path TEXT,
+      original_path TEXT,
+      duplicate_status TEXT NOT NULL DEFAULT 'none',
+      duplicate_action TEXT NOT NULL DEFAULT 'ask',
       started_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -187,12 +212,36 @@ export function initDatabase(): void {
       recorded_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS organization_history (
+      id TEXT PRIMARY KEY,
+      job_id TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      category TEXT NOT NULL,
+      original_path TEXT NOT NULL,
+      organized_path TEXT NOT NULL,
+      matched_rule TEXT,
+      duplicate_action TEXT,
+      undone INTEGER NOT NULL DEFAULT 0,
+      moved_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS bandwidth_telemetry (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      total_speed_bps INTEGER NOT NULL,
+      active_downloads INTEGER NOT NULL,
+      effective_limit_kbps INTEGER NOT NULL DEFAULT 0,
+      active_rule TEXT,
+      recorded_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_jobs_status ON download_jobs(status);
     CREATE INDEX IF NOT EXISTS idx_jobs_queue ON download_jobs(queue_position);
     CREATE INDEX IF NOT EXISTS idx_chunks_job ON download_chunks(job_id, chunk_index);
     CREATE INDEX IF NOT EXISTS idx_events_job ON download_events(job_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_samples_job ON download_speed_samples(job_id, id DESC);
     CREATE INDEX IF NOT EXISTS idx_history_recorded ON download_history(recorded_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_org_history_moved ON organization_history(moved_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_bw_telemetry_time ON bandwidth_telemetry(id DESC);
   `);
 
   // Migrate legacy download_chunks CHECK constraint if an earlier schema exists
@@ -256,6 +305,28 @@ export function initDatabase(): void {
   ensureColumn('app_settings', 'creator_github_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('app_settings', 'clipboard_watch_enabled', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('app_settings', 'browser_capture_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_settings', 'max_queued_downloads', 'INTEGER NOT NULL DEFAULT 200');
+  ensureColumn('app_settings', 'default_priority', "TEXT NOT NULL DEFAULT 'normal'");
+  ensureColumn('app_settings', 'auto_start_queue', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'queue_paused', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_settings', 'max_total_connections', 'INTEGER NOT NULL DEFAULT 64');
+  ensureColumn('app_settings', 'schedule_pause_outside_window', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'bandwidth_allocation_mode', "TEXT NOT NULL DEFAULT 'priority'");
+  ensureColumn('app_settings', 'bandwidth_schedules_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('app_settings', 'android_wifi_only', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_settings', 'android_allow_mobile_data', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'android_pause_on_metered', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_settings', 'android_background_execution', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'auto_organize_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('app_settings', 'organization_naming_pattern', "TEXT NOT NULL DEFAULT '{filename}'");
+  ensureColumn('app_settings', 'duplicate_policy', "TEXT NOT NULL DEFAULT 'rename'");
+  ensureColumn(
+    'app_settings',
+    'category_folders_json',
+    `TEXT NOT NULL DEFAULT '{"Documents":"Documents","Images":"Images","Videos":"Videos","Audio":"Audio","Software":"Software","Archives":"Archives","Other":"Other"}'`
+  );
+  ensureColumn('app_settings', 'organization_rules_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn('app_settings', 'sync_device_paths', 'INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn('download_jobs', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
   ensureColumn('download_jobs', 'requested_chunks', 'INTEGER NOT NULL DEFAULT 8');
@@ -277,6 +348,13 @@ export function initDatabase(): void {
   ensureColumn('download_jobs', 'verification_status', "TEXT NOT NULL DEFAULT 'pending'");
   ensureColumn('download_jobs', 'retry_count', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('download_jobs', 'failure_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('download_jobs', 'priority', "TEXT NOT NULL DEFAULT 'normal'");
+  ensureColumn('download_jobs', 'source', "TEXT NOT NULL DEFAULT 'manual'");
+  ensureColumn('download_jobs', 'category', 'TEXT');
+  ensureColumn('download_jobs', 'organized_path', 'TEXT');
+  ensureColumn('download_jobs', 'original_path', 'TEXT');
+  ensureColumn('download_jobs', 'duplicate_status', "TEXT NOT NULL DEFAULT 'none'");
+  ensureColumn('download_jobs', 'duplicate_action', "TEXT NOT NULL DEFAULT 'ask'");
   ensureColumn('download_jobs', 'started_at', 'TEXT');
 
   ensureColumn('download_chunks', 'chunk_id', "TEXT NOT NULL DEFAULT ''");

@@ -53,6 +53,11 @@ class LocalPythonEngineBridge {
   final String ipcToken;
   Process? _engineProcess;
 
+  Map<String, String> get _authHeaders => {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $ipcToken',
+      };
+
   Future<void> ensureLocalEngineStarted(String pythonExecutable, String engineRoot) async {
     try {
       final res = await http.get(Uri.parse('$baseUrl/health')).timeout(const Duration(seconds: 2));
@@ -80,13 +85,13 @@ class LocalPythonEngineBridge {
     int connectionTimeoutSeconds = 15,
     int speedLimitKbps = 0,
     bool autoAdjustConnections = true,
+    String priority = 'normal',
+    String? category,
+    String duplicateAction = 'ask',
   }) async {
     final response = await http.post(
       Uri.parse('$baseUrl/jobs'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $ipcToken',
-      },
+      headers: _authHeaders,
       body: jsonEncode({
         'url': url,
         'filename': filename,
@@ -100,6 +105,9 @@ class LocalPythonEngineBridge {
         'connection_timeout_seconds': connectionTimeoutSeconds,
         'speed_limit_kbps': speedLimitKbps,
         'auto_adjust_connections': autoAdjustConnections,
+        'priority': priority,
+        if (category != null) 'category': category,
+        'duplicate_action': duplicateAction,
       }),
     );
     return jsonDecode(response.body) as Map<String, dynamic>;
@@ -113,13 +121,11 @@ class LocalPythonEngineBridge {
     int? maxRetries,
     int? connectionTimeoutSeconds,
     bool? autoAdjustConnections,
+    String? priority,
   }) async {
     final response = await http.patch(
       Uri.parse('$baseUrl/jobs/$jobId/config'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $ipcToken',
-      },
+      headers: _authHeaders,
       body: jsonEncode({
         if (chunkMode != null) 'chunk_mode': chunkMode,
         if (requestedChunks != null) 'requested_chunks': requestedChunks,
@@ -127,9 +133,49 @@ class LocalPythonEngineBridge {
         if (maxRetries != null) 'max_retries': maxRetries,
         if (connectionTimeoutSeconds != null) 'connection_timeout_seconds': connectionTimeoutSeconds,
         if (autoAdjustConnections != null) 'auto_adjust_connections': autoAdjustConnections,
+        if (priority != null) 'priority': priority,
       }),
     );
     return jsonDecode(response.body) as Map<String, dynamic>;
+  }
+
+  Future<void> reorderQueue(List<String> orderedIds) async {
+    await http.post(
+      Uri.parse('$baseUrl/jobs/reorder'),
+      headers: _authHeaders,
+      body: jsonEncode({'ordered_ids': orderedIds}),
+    );
+  }
+
+  Future<void> queueAction(String action) async {
+    await http.post(
+      Uri.parse('$baseUrl/queue/action'),
+      headers: _authHeaders,
+      body: jsonEncode({'action': action}),
+    );
+  }
+
+  Future<void> updateEngineSettings(Map<String, dynamic> settings) async {
+    await http.patch(
+      Uri.parse('$baseUrl/settings'),
+      headers: _authHeaders,
+      body: jsonEncode(settings),
+    );
+  }
+
+  Future<void> resolveDuplicate(String jobId, String action) async {
+    await http.post(
+      Uri.parse('$baseUrl/jobs/$jobId/duplicate-resolve'),
+      headers: _authHeaders,
+      body: jsonEncode({'action': action}),
+    );
+  }
+
+  Future<void> undoOrganization(String jobId) async {
+    await http.post(
+      Uri.parse('$baseUrl/jobs/$jobId/undo-organize'),
+      headers: {'Authorization': 'Bearer $ipcToken'},
+    );
   }
 
   Future<void> retryFailedChunks(String jobId) async {

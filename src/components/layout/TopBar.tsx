@@ -13,6 +13,8 @@ const SCREEN_TITLES: Record<ScreenId, { section: string; title: string }> = {
   'download-analytics': { section: 'Telemetry', title: 'Download Analytics' },
   'download-profiles': { section: 'Engine', title: 'Download Profiles' },
   'connection-settings': { section: 'Engine', title: 'Connection Settings' },
+  'bandwidth-control': { section: 'Engine', title: 'Bandwidth Control' },
+  'file-organization': { section: 'Engine', title: 'File Organization' },
   'device-management': { section: 'Fleet', title: 'Device Management' },
   'application-settings': { section: 'System', title: 'Application Settings' },
   about: { section: 'System', title: 'About TurboFetch' },

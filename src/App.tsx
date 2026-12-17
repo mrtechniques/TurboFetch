@@ -13,12 +13,15 @@ import { DownloadAnalyticsScreen } from './screens/DownloadAnalyticsScreen';
 import { ConnectionSettingsScreen } from './screens/ConnectionSettingsScreen';
 import { DownloadProfilesScreen } from './screens/DownloadProfilesScreen';
 import { DeviceManagementScreen } from './screens/DeviceManagementScreen';
+import { BandwidthSettingsScreen } from './screens/BandwidthSettingsScreen';
+import { FileOrganizationScreen } from './screens/FileOrganizationScreen';
 import { ApplicationSettingsScreen } from './screens/ApplicationSettingsScreen';
 import { AboutScreen } from './screens/AboutScreen';
 import {
   ClipboardCaptureBanner,
   type CapturedLinkOffer,
 } from './components/common/ClipboardCaptureBanner';
+import { classifySmartLink } from './utils/smartLinkDetector';
 import { apiClient } from './services/apiClient';
 import {
   abortBrowserTransfer,
@@ -31,12 +34,14 @@ import {
 import type {
   AnalyticsSummary,
   AppSettings,
+  BandwidthTelemetryRecord,
   ChunkRecord,
   DeviceRecord,
   DownloadEventRecord,
   DownloadJob,
   DownloadProfileId,
   HistoryRecord,
+  OrganizationHistoryRecord,
   ScreenId,
   SpeedSampleRecord,
   TelemetryPoint,
@@ -64,12 +69,24 @@ export default function App() {
   const [eventsByJob, setEventsByJob] = useState<Record<string, DownloadEventRecord[]>>({});
   const [samplesByJob, setSamplesByJob] = useState<Record<string, SpeedSampleRecord[]>>({});
   const [history, setHistory] = useState<HistoryRecord[]>([]);
+  const [organizationHistory, setOrganizationHistory] = useState<OrganizationHistoryRecord[]>([]);
+  const [bandwidthHistory, setBandwidthHistory] = useState<BandwidthTelemetryRecord[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryPoint[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [capturedOffer, setCapturedOffer] = useState<CapturedLinkOffer | null>(null);
   const [captureBusy, setCaptureBusy] = useState(false);
-  const dismissedUrlsRef = useRef<Set<string>>(new Set());
+  const dismissedUrlsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem('turbofetch_dismissed_links');
+        return raw ? new Set<string>(JSON.parse(raw) as string[]) : new Set<string>();
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+  const lastClipboardTextRef = useRef<string>('');
   const [localEngineHealth, setLocalEngineHealth] = useState<LocalEngineHealth>({
     reachable: false,
     checkedAt: new Date().toISOString(),
@@ -85,6 +102,8 @@ export default function App() {
       setEventsByJob(boot.eventsByJob || {});
       setSamplesByJob(boot.samplesByJob || {});
       setHistory(boot.history);
+      setOrganizationHistory(boot.organizationHistory || []);
+      setBandwidthHistory(boot.bandwidthHistory || []);
       setAnalytics(stats);
       setLoadError(null);
 
@@ -193,48 +212,125 @@ export default function App() {
     };
   }, [jobs, localEngineHealth.reachable, settings?.local_engine_url, refreshData]);
 
+  const persistDismissedLink = useCallback((rawUrl: string) => {
+    const classified = classifySmartLink(rawUrl, { manualCheck: true });
+    dismissedUrlsRef.current.add(rawUrl);
+    if (classified.normalizedKey) {
+      dismissedUrlsRef.current.add(classified.normalizedKey);
+    }
+    try {
+      const items = Array.from(dismissedUrlsRef.current).slice(-100);
+      sessionStorage.setItem('turbofetch_dismissed_links', JSON.stringify(items));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
+
   const tryOfferCapturedUrl = useCallback(
     (rawText: string, source: CapturedLinkOffer['source']) => {
-      const candidate = rawText.trim();
-      if (!candidate || candidate.length > 2048 || /\s/.test(candidate)) return;
-      try {
-        const parsed = new URL(candidate);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
-        const normalized = parsed.href;
-        if (dismissedUrlsRef.current.has(normalized)) return;
-        if (jobs.some((j) => j.url === normalized && !['completed', 'cancelled'].includes(j.status))) {
-          return;
-        }
-        setCapturedOffer({ url: normalized, source });
-      } catch {
-        // Ignore non-URL clipboard/drop content safely
+      const isManual = source === 'clipboard_manual';
+      const result = classifySmartLink(rawText, { manualCheck: isManual });
+      if (!result.detected) {
+        return result;
       }
+
+      if (
+        !isManual &&
+        (dismissedUrlsRef.current.has(result.normalizedKey) || dismissedUrlsRef.current.has(result.url))
+      ) {
+        return { ...result, detected: false, rejectReason: 'Previously dismissed in this session' };
+      }
+
+      if (
+        jobs.some(
+          (j) =>
+            j.url === result.url &&
+            !['completed', 'cancelled', 'failed'].includes(j.status)
+        )
+      ) {
+        return { ...result, detected: false, rejectReason: 'Already exists in active or queued downloads' };
+      }
+
+      setCapturedOffer({
+        url: result.url,
+        redactedUrl: result.redactedDisplayUrl,
+        suggestedFilename: result.suggestedFilename,
+        hasAuthParams: result.hasAuthParams,
+        reason: result.reason,
+        source,
+      });
+      return result;
     },
     [jobs]
   );
 
+  const handleManualClipboardCheck = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    if (!navigator.clipboard?.readText) {
+      return {
+        ok: false,
+        message: 'Clipboard API is unavailable in this browser context. Paste the URL into the Download URL input instead.',
+      };
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        return { ok: false, message: 'Clipboard is currently empty.' };
+      }
+      const res = tryOfferCapturedUrl(text, 'clipboard_manual');
+      if (!res.detected) {
+        return { ok: false, message: res.rejectReason || 'No downloadable link found in clipboard.' };
+      }
+      return {
+        ok: true,
+        message: `Detected downloadable link: ${res.suggestedFilename || res.redactedDisplayUrl}`,
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'OS or browser clipboard permission was denied. Allow clipboard read permission or paste the URL manually.',
+      };
+    }
+  }, [tryOfferCapturedUrl]);
+
   // Optional Clipboard Link Detection (only runs when enabled by user in Settings)
   useEffect(() => {
     if (!settings?.clipboard_watch_enabled) {
-      setCapturedOffer((prev) => (prev?.source === 'clipboard' ? null : prev));
+      setCapturedOffer((prev) =>
+        prev?.source === 'clipboard' ? null : prev
+      );
       return;
     }
 
+    const isPasswordOrSensitiveFocused = (): boolean => {
+      const el = document.activeElement as HTMLInputElement | null;
+      if (!el) return false;
+      if (el.tagName === 'INPUT' && el.type?.toLowerCase() === 'password') return true;
+      return el.getAttribute?.('autocomplete') === 'current-password' || el.getAttribute?.('autocomplete') === 'new-password';
+    };
+
     const inspectClipboard = async () => {
-      if (document.visibilityState !== 'visible') return;
+      if (document.visibilityState !== 'visible' || isPasswordOrSensitiveFocused()) return;
       try {
         if (!navigator.clipboard?.readText) return;
         const text = await navigator.clipboard.readText();
-        tryOfferCapturedUrl(text, 'clipboard');
+        const trimmed = text.trim();
+        if (!trimmed || trimmed === lastClipboardTextRef.current) return;
+        lastClipboardTextRef.current = trimmed;
+        tryOfferCapturedUrl(trimmed, 'clipboard');
       } catch {
         // Browser denied clipboard read or tab not focused; ignore silently
       }
     };
 
     const handleCopy = () => {
+      if (isPasswordOrSensitiveFocused()) return;
       const selected = window.getSelection()?.toString() || '';
       if (selected) {
-        tryOfferCapturedUrl(selected, 'clipboard');
+        const trimmed = selected.trim();
+        if (trimmed && trimmed !== lastClipboardTextRef.current) {
+          lastClipboardTextRef.current = trimmed;
+          tryOfferCapturedUrl(trimmed, 'clipboard');
+        }
       } else {
         setTimeout(() => void inspectClipboard(), 120);
       }
@@ -420,7 +516,16 @@ export default function App() {
       job?.execution_target === 'browser_single_stream' &&
       (action === 'resume' || action === 'retry' || action === 'restart')
     ) {
-      void executeBrowserSingleStreamTransfer(job.id, job.url, job.filename, job.expected_sha256);
+      void executeBrowserSingleStreamTransfer(
+        job.id,
+        job.url,
+        job.filename,
+        job.expected_sha256,
+        {
+          perJobLimitKbps: job.speed_limit_kbps || 0,
+          globalLimitKbps: settings?.speed_limit_kbps || 0,
+        }
+      );
     }
 
     await refreshData();
@@ -508,7 +613,7 @@ export default function App() {
                   setCaptureBusy(true);
                   void handleQuickAddUrl(url)
                     .then(() => {
-                      dismissedUrlsRef.current.add(url);
+                      persistDismissedLink(url);
                       setCapturedOffer(null);
                     })
                     .catch((err) => {
@@ -517,12 +622,12 @@ export default function App() {
                     .finally(() => setCaptureBusy(false));
                 }}
                 onConfigure={(url) => {
-                  dismissedUrlsRef.current.add(url);
+                  persistDismissedLink(url);
                   setCapturedOffer(null);
                   handleConfigureUrl(url);
                 }}
                 onDismiss={(url) => {
-                  dismissedUrlsRef.current.add(url);
+                  persistDismissedLink(url);
                   setCapturedOffer(null);
                 }}
               />
@@ -572,6 +677,7 @@ export default function App() {
                     activeProfile={activeProfile}
                     localEngineReachable={localEngineHealth.reachable}
                     initialUrl={prefillUrl}
+                    onCheckClipboard={handleManualClipboardCheck}
                     onCreated={() => {
                       setPrefillUrl('');
                       void refreshData();
@@ -598,8 +704,11 @@ export default function App() {
                 {activeScreen === 'download-queue' && (
                   <DownloadQueueScreen
                     jobs={jobs}
+                    settings={settings}
+                    localEngineReachable={localEngineHealth.reachable}
                     onJobAction={handleJobAction}
                     onDeleteJob={handleDeleteJob}
+                    onRefresh={() => void refreshData()}
                     onNavigate={setActiveScreen}
                   />
                 )}
@@ -642,9 +751,32 @@ export default function App() {
                   />
                 )}
 
+                {activeScreen === 'bandwidth-control' && (
+                  <BandwidthSettingsScreen
+                    settings={settings}
+                    jobs={jobs}
+                    bandwidthHistory={bandwidthHistory}
+                    localEngineReachable={localEngineHealth.reachable}
+                    onUpdated={setSettings}
+                    onRefresh={() => void refreshData()}
+                  />
+                )}
+
+                {activeScreen === 'file-organization' && (
+                  <FileOrganizationScreen
+                    settings={settings}
+                    jobs={jobs}
+                    organizationHistory={organizationHistory}
+                    localEngineReachable={localEngineHealth.reachable}
+                    onUpdated={setSettings}
+                    onRefresh={() => void refreshData()}
+                  />
+                )}
+
                 {activeScreen === 'device-management' && (
                   <DeviceManagementScreen
                     devices={devices}
+                    settings={settings}
                     onRefresh={() => void refreshData()}
                   />
                 )}
@@ -653,6 +785,7 @@ export default function App() {
                   <ApplicationSettingsScreen
                     settings={settings}
                     onUpdated={setSettings}
+                    onCheckClipboard={handleManualClipboardCheck}
                   />
                 )}
 

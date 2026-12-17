@@ -1,9 +1,14 @@
 import React from 'react';
-import { ClipboardCheck, Download, Globe, SlidersHorizontal, X } from 'lucide-react';
+import { ClipboardCheck, Download, Globe, Lock, SlidersHorizontal, X } from 'lucide-react';
+import type { LinkDetectionReason } from '../../utils/smartLinkDetector';
 
 export interface CapturedLinkOffer {
   url: string;
-  source: 'clipboard' | 'browser_drop' | 'browser_handoff';
+  redactedUrl: string;
+  suggestedFilename?: string;
+  hasAuthParams?: boolean;
+  reason?: LinkDetectionReason;
+  source: 'clipboard' | 'clipboard_manual' | 'browser_drop' | 'browser_handoff';
 }
 
 interface ClipboardCaptureBannerProps {
@@ -14,6 +19,14 @@ interface ClipboardCaptureBannerProps {
   onDismiss: (url: string) => void;
 }
 
+const REASON_LABELS: Record<LinkDetectionReason, string> = {
+  direct_extension: 'Direct downloadable file',
+  download_query: 'Download query URL',
+  release_or_cdn_path: 'Release / CDN download link',
+  signed_download_url: 'Authenticated download URL (tokens redacted)',
+  manual_url: 'Manual clipboard check',
+};
+
 export function ClipboardCaptureBanner({
   offer,
   busy,
@@ -22,13 +35,16 @@ export function ClipboardCaptureBanner({
   onDismiss,
 }: ClipboardCaptureBannerProps) {
   const sourceLabel =
-    offer.source === 'clipboard'
-      ? 'Copied link detected'
+    offer.source === 'clipboard' || offer.source === 'clipboard_manual'
+      ? 'Copied download link detected'
       : offer.source === 'browser_drop'
         ? 'Dropped browser link captured'
         : 'Browser download handoff';
 
-  const Icon = offer.source === 'clipboard' ? ClipboardCheck : Globe;
+  const Icon =
+    offer.source === 'clipboard' || offer.source === 'clipboard_manual'
+      ? ClipboardCheck
+      : Globe;
 
   return (
     <div
@@ -41,9 +57,28 @@ export function ClipboardCaptureBanner({
           <Icon className="w-4 h-4 text-[var(--tf-accent)]" />
         </div>
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-[var(--tf-text)]">{sourceLabel}</div>
-          <div className="text-xs font-mono text-[var(--tf-text-secondary)] truncate max-w-xl">
-            {offer.url}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[var(--tf-text)]">
+            <span>{sourceLabel}</span>
+            {offer.suggestedFilename && (
+              <>
+                <span aria-hidden="true" className="text-[var(--tf-text-secondary)]">·</span>
+                <span className="font-mono text-[var(--tf-accent)]">{offer.suggestedFilename}</span>
+              </>
+            )}
+            {offer.reason && (
+              <>
+                <span aria-hidden="true" className="text-[var(--tf-text-secondary)]">·</span>
+                <span className="font-normal text-[var(--tf-text-secondary)]">
+                  {REASON_LABELS[offer.reason]}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 text-xs font-mono text-[var(--tf-text-secondary)] truncate max-w-xl">
+            {offer.hasAuthParams && (
+              <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" aria-label="Authenticated link" />
+            )}
+            <span className="truncate">{offer.redactedUrl}</span>
           </div>
         </div>
       </div>
