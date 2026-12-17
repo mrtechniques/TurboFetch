@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { CheckCircle2, RefreshCw } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
-import { checkLocalPythonEngine, type LocalEngineHealth } from '../services/localEngineClient';
+import {
+  checkLocalPythonEngine,
+  getLocalIpcToken,
+  setLocalIpcToken,
+  type LocalEngineHealth,
+} from '../services/localEngineClient';
 import { DownloadConfigurationPanel } from '../components/downloads/DownloadConfigurationPanel';
 import type { AppSettings, DownloadConfigValues } from '../types/turbofetch';
 
@@ -34,14 +39,18 @@ export function ConnectionSettingsScreen({
   const [retryDelay, setRetryDelay] = useState(settings.retry_delay_seconds);
   const [localEngineUrl, setLocalEngineUrl] = useState(settings.local_engine_url);
   const [centralServerUrl, setCentralServerUrl] = useState(settings.central_server_url);
+  const [ipcToken, setIpcToken] = useState(() => getLocalIpcToken());
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSavedNotice(false);
+    setError(null);
+    setLocalIpcToken(ipcToken);
     try {
       const res = await apiClient.updateSettings({
         default_profile: config.profile,
@@ -61,14 +70,18 @@ export function ConnectionSettingsScreen({
       });
       onUpdated(res.settings);
       if (localEngineHealth.reachable) {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (ipcToken.trim()) headers.Authorization = `Bearer ${ipcToken.trim()}`;
         await fetch(`${localEngineUrl.replace(/\/$/, '')}/settings`, {
           method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({ max_concurrent_downloads: config.max_concurrent_downloads }),
         }).catch(() => {});
       }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save connection settings');
     } finally {
       setSaving(false);
     }
@@ -76,6 +89,7 @@ export function ConnectionSettingsScreen({
 
   const handleTestEngine = async () => {
     setTesting(true);
+    setLocalIpcToken(ipcToken);
     const health = await checkLocalPythonEngine(localEngineUrl);
     onRefreshLocalEngine(health);
     setTesting(false);
@@ -89,7 +103,7 @@ export function ConnectionSettingsScreen({
             Local Python Engine IPC Bridge
           </h2>
           <p className="text-xs text-[var(--tf-text-secondary)]">
-            Run <code className="text-[var(--tf-accent)]">python3 -m turbofetch_core.ipc_server</code> locally on your device to enable native 1–64 connection Range transfers.
+            Run <code className="text-[var(--tf-accent)]">TURBOFETCH_IPC_TOKEN=... python3 -m turbofetch_core.ipc_server</code> locally to enable authenticated 1–64 connection Range transfers.
           </p>
           <div className="text-xs font-mono pt-1 text-[var(--tf-text-secondary)]">
             Status:{' '}
@@ -123,7 +137,7 @@ export function ConnectionSettingsScreen({
       >
         <DownloadConfigurationPanel value={config} onChange={setConfig} />
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
             <label htmlFor="cs-delay" className="block text-sm font-medium text-[var(--tf-text)]">
               Base Retry Backoff Delay (sec)
@@ -153,6 +167,20 @@ export function ConnectionSettingsScreen({
           </div>
 
           <div className="space-y-2">
+            <label htmlFor="cs-ipc-token" className="block text-sm font-medium text-[var(--tf-text)]">
+              Local IPC Bearer Token (Memory Only)
+            </label>
+            <input
+              id="cs-ipc-token"
+              type="password"
+              value={ipcToken}
+              onChange={(e) => setIpcToken(e.target.value)}
+              placeholder="Matches TURBOFETCH_IPC_TOKEN"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono"
+            />
+          </div>
+
+          <div className="space-y-2">
             <label htmlFor="cs-central" className="block text-sm font-medium text-[var(--tf-text)]">
               Central Sync Server (Instabox.sh VPS)
             </label>
@@ -175,6 +203,12 @@ export function ConnectionSettingsScreen({
           />
           <span>Automatically retry interrupted chunks and honor HTTP 429/503 Retry-After headers</span>
         </label>
+
+        {error && (
+          <div className="p-3 rounded-lg bg-[var(--tf-error-soft)] border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200">
+            {error}
+          </div>
+        )}
 
         <div className="flex items-center justify-between pt-4 border-t border-[var(--tf-border)]">
           <div className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import os
 import re
+import socket
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -32,6 +34,49 @@ from .verifier import verify_and_finalize_file
 ProgressCallback = Callable[[DownloadJob, Optional[DownloadMetricsEvent]], None]
 ChunkEventCallback = Callable[[ChunkEvent], None]
 
+_BLOCKED_HOSTS = {"localhost", "localhost.localdomain", "metadata.google.internal", "metadata", "instance-data"}
+
+
+def _is_disallowed_ip(ip_str: str) -> bool:
+    addr = ipaddress.ip_address(ip_str)
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def validate_public_http_url(raw_url: str) -> str:
+    parsed = urlparse(raw_url.strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("Only http and https URLs are supported")
+    if parsed.username or parsed.password:
+        raise ValueError("Embedded credentials in URLs are not allowed")
+    host = (parsed.hostname or "").lower()
+    if not host or host in _BLOCKED_HOSTS or host.endswith(".local") or host.endswith(".internal"):
+        raise ValueError("Blocked internal, loopback, or metadata hostname")
+    try:
+        ipaddress.ip_address(host)
+        if _is_disallowed_ip(host):
+            raise ValueError("Private or reserved IP targets are blocked")
+        return parsed.geturl()
+    except ValueError as exc:
+        if "blocked" in str(exc).lower():
+            raise
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise ValueError(f"DNS resolution failed: {exc}") from exc
+    if not infos:
+        raise ValueError("DNS resolution returned no addresses")
+    for info in infos:
+        if _is_disallowed_ip(info[4][0]):
+            raise ValueError("Hostname resolves to a blocked private or link-local IP range")
+    return parsed.geturl()
+
 
 def sanitize_filename(name: str) -> str:
     cleaned = os.path.basename(name.strip())
@@ -44,7 +89,7 @@ def resolve_confined_path(destination_dir: str, filename: str) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     safe_name = sanitize_filename(filename)
     target = (base / safe_name).resolve()
-    if not str(target).startswith(str(base) + os.sep):
+    if not target.is_relative_to(base) or target == base:
         raise ValueError("Path traversal blocked outside destination directory")
     return target
 
@@ -99,13 +144,12 @@ class TurboFetchEngine:
         if aiohttp is None:
             raise RuntimeError("aiohttp is required for HTTP transport. Install with: pip install -r requirements.txt")
 
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError("Only http and https URLs are supported")
+        safe_url = validate_public_http_url(url)
 
         timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(timeout_seconds, 10))
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.head(url, allow_redirects=True) as resp:
+            async with session.head(safe_url, allow_redirects=True) as resp:
+                validate_public_http_url(str(resp.url))
                 accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
                 raw_len = resp.headers.get("Content-Length")
                 content_length = int(raw_len) if raw_len and raw_len.isdigit() else None

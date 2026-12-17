@@ -5,6 +5,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { initDatabase } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
+import { authenticateBearerToken } from './server/auth.ts';
 
 const PORT = 3000;
 
@@ -12,11 +13,45 @@ async function startServer(): Promise<void> {
   initDatabase();
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
 
+  // Baseline security response headers (preserving iframe preview compatibility)
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on('upgrade', (request, socket, head) => {
+    try {
+      const parsed = new URL(request.url || '/', 'http://localhost');
+      if (parsed.pathname !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      const token = parsed.searchParams.get('token');
+      const principal = authenticateBearerToken(token);
+      if (!principal) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
 
   const broadcast = (event: string, payload: unknown): void => {
     const message = JSON.stringify({ event, payload, timestamp: new Date().toISOString() });

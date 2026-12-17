@@ -3,12 +3,14 @@ import {
   ArrowDownToLine,
   BarChart3,
   CheckSquare,
+  ExternalLink,
   Gauge,
   History,
   Info,
   Laptop,
   LayoutDashboard,
   ListOrdered,
+  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   PlusCircle,
@@ -40,6 +42,22 @@ interface SidebarProps {
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
+  creatorName?: string;
+  creatorGithubUrl?: string;
+  onSignOut: () => void;
+}
+
+function isSafeGithubHref(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const u = new URL(raw.trim());
+    if (u.protocol === 'https:' && (u.hostname === 'github.com' || u.hostname === 'www.github.com')) {
+      return u.href;
+    }
+  } catch {
+    // ignore malformed URL
+  }
+  return null;
 }
 
 export function Sidebar({
@@ -54,7 +72,11 @@ export function Sidebar({
   onToggleCollapse,
   mobileOpen,
   onCloseMobile,
+  creatorName,
+  creatorGithubUrl,
+  onSignOut,
 }: SidebarProps) {
+  const safeGithub = isSafeGithubHref(creatorGithubUrl);
   const groups: NavGroup[] = [
     {
       label: 'Transfers',
@@ -209,30 +231,79 @@ export function Sidebar({
           ))}
         </nav>
 
-        {!collapsed && (
-          <div className="px-4 py-3 border-t border-[var(--tf-border)] text-xs space-y-1.5 bg-[var(--tf-bg-secondary)]">
-            <div className="flex items-center justify-between text-[var(--tf-text-secondary)]">
-              <span>Server Sync</span>
-              <span
-                className={`font-mono ${
-                  wsConnected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
-                }`}
-              >
-                {wsConnected ? 'Connected' : 'Reconnecting'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-[var(--tf-text-secondary)]">
-              <span>Local Engine</span>
-              <span
-                className={`font-mono ${
-                  localEngineReachable ? 'text-[var(--tf-accent)]' : 'text-[var(--tf-text-secondary)]'
-                }`}
-              >
-                {localEngineReachable ? 'Ready' : 'Standby'}
-              </span>
-            </div>
-          </div>
-        )}
+        <div className="px-3 py-3 border-t border-[var(--tf-border)] text-xs space-y-2 bg-[var(--tf-bg-secondary)]">
+          {!collapsed && (
+            <>
+              <div className="flex items-center justify-between text-[var(--tf-text-secondary)] px-1">
+                <span>Server Sync</span>
+                <span
+                  className={`font-mono ${
+                    wsConnected ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {wsConnected ? 'Connected' : 'Reconnecting'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[var(--tf-text-secondary)] px-1">
+                <span>Local Engine</span>
+                <span
+                  className={`font-mono ${
+                    localEngineReachable ? 'text-[var(--tf-accent)]' : 'text-[var(--tf-text-secondary)]'
+                  }`}
+                >
+                  {localEngineReachable ? 'Ready' : 'Standby'}
+                </span>
+              </div>
+
+              <div className="pt-1.5 border-t border-[var(--tf-border)] flex items-center justify-between gap-2 px-1">
+                <div className="min-w-0">
+                  <div className="text-[11px] text-[var(--tf-text-secondary)] truncate">
+                    Built by <span className="font-medium text-[var(--tf-text)]">{creatorName || 'Shajith'}</span>
+                  </div>
+                  {safeGithub ? (
+                    <a
+                      href={safeGithub}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-[var(--tf-accent)] hover:text-[var(--tf-accent-hover)]"
+                    >
+                      <span>GitHub</span>
+                      <ExternalLink className="w-2.5 h-2.5" />
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleSelect('about')}
+                      className="text-[11px] text-[var(--tf-accent)] hover:text-[var(--tf-accent-hover)]"
+                    >
+                      Link GitHub
+                    </button>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title="Sign out"
+                  aria-label="Sign out"
+                  className="p-1.5 text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--tf-surface-hover)] rounded-md"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </>
+          )}
+          {collapsed && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              title="Sign out"
+              aria-label="Sign out"
+              className="w-full flex justify-center p-1.5 text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--tf-surface-hover)] rounded-md"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          )}
+        </div>
       </aside>
     </>
   );

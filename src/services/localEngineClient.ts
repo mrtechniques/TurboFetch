@@ -1,6 +1,23 @@
 import type { ChunkMode, ChunkSizeMode, DownloadProfileId } from '../types/turbofetch';
 import { apiClient } from './apiClient';
 
+let inMemoryIpcToken = '';
+
+export function setLocalIpcToken(token: string): void {
+  inMemoryIpcToken = token.trim();
+}
+
+export function getLocalIpcToken(): string {
+  return inMemoryIpcToken;
+}
+
+function ipcHeaders(includeJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (inMemoryIpcToken) headers.Authorization = `Bearer ${inMemoryIpcToken}`;
+  return headers;
+}
+
 export interface LocalEngineHealth {
   reachable: boolean;
   engine?: string;
@@ -56,7 +73,7 @@ export async function dispatchToLocalPythonEngine(
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ipcHeaders(true),
       body: JSON.stringify(payload),
     });
     if (!res.ok) {
@@ -80,6 +97,7 @@ export async function controlLocalPythonEngine(
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/${action}`, {
       method: 'POST',
+      headers: ipcHeaders(false),
     });
     return res.ok;
   } catch {
@@ -95,7 +113,7 @@ export async function updateLocalPythonEngineConfig(
   try {
     const res = await fetch(`${baseUrl.replace(/\/$/, '')}/jobs/${jobId}/config`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: ipcHeaders(true),
       body: JSON.stringify(config),
     });
     return res.ok;

@@ -43,6 +43,16 @@ export function initDatabase(): void {
       connection_timeout_seconds INTEGER NOT NULL DEFAULT 15,
       auto_adjust_connections INTEGER NOT NULL DEFAULT 1,
       theme_mode TEXT NOT NULL DEFAULT 'light',
+      creator_name TEXT NOT NULL DEFAULT 'Shajith',
+      creator_github_url TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS operator_auth (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      operator_email TEXT,
+      passcode_hash TEXT NOT NULL,
+      token_version INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
     );
 
@@ -240,6 +250,8 @@ export function initDatabase(): void {
   ensureColumn('app_settings', 'connection_timeout_seconds', 'INTEGER NOT NULL DEFAULT 15');
   ensureColumn('app_settings', 'auto_adjust_connections', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('app_settings', 'theme_mode', "TEXT NOT NULL DEFAULT 'light'");
+  ensureColumn('app_settings', 'creator_name', "TEXT NOT NULL DEFAULT 'Shajith'");
+  ensureColumn('app_settings', 'creator_github_url', "TEXT NOT NULL DEFAULT ''");
 
   ensureColumn('download_jobs', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
   ensureColumn('download_jobs', 'requested_chunks', 'INTEGER NOT NULL DEFAULT 8');

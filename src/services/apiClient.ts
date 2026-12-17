@@ -33,15 +33,50 @@ export interface InspectResponse {
   error?: string;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+export interface AuthStatusResponse {
+  authenticated: boolean;
+  role: 'operator' | 'device' | null;
+  mode: 'env_passcode' | 'claimed' | 'setup_required';
+}
+
+// Held strictly in JS memory (never localStorage or sessionStorage)
+let inMemoryAuthToken: string | null = null;
+let onUnauthorizedCallback: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function setOnUnauthorized(cb: (() => void) | null): void {
+  onUnauthorizedCallback = cb;
+}
+
+async function requestJson<T>(
+  url: string,
+  init?: RequestInit,
+  options?: { skipUnauthorizedHandler?: boolean }
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((init?.headers as Record<string, string>) || {}),
+  };
+  if (inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
   const res = await fetch(url, {
     ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers || {}),
-    },
+    headers,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !options?.skipUnauthorizedHandler) {
+    inMemoryAuthToken = null;
+    onUnauthorizedCallback?.();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
@@ -49,6 +84,40 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const apiClient = {
+  getAuthStatus(): Promise<AuthStatusResponse> {
+    return requestJson('/api/v1/auth/status', undefined, { skipUnauthorizedHandler: true });
+  },
+
+  setupOperator(passcode: string, email?: string): Promise<{ token: string; role: string; mode: string }> {
+    return requestJson(
+      '/api/v1/auth/setup',
+      {
+        method: 'POST',
+        body: JSON.stringify({ passcode, email }),
+      },
+      { skipUnauthorizedHandler: true }
+    );
+  },
+
+  loginOperator(passcode: string): Promise<{ token: string; role: string; mode: string }> {
+    return requestJson(
+      '/api/v1/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ passcode }),
+      },
+      { skipUnauthorizedHandler: true }
+    );
+  },
+
+  logoutOperator(): Promise<{ signedOut: boolean }> {
+    return requestJson('/api/v1/auth/logout', { method: 'POST' }, { skipUnauthorizedHandler: true });
+  },
+
+  getOpenApi(): Promise<Record<string, unknown>> {
+    return requestJson('/api/v1/openapi.json');
+  },
+
   bootstrap(): Promise<BootstrapPayload> {
     return requestJson('/api/v1/bootstrap');
   },

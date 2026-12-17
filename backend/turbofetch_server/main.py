@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
 import secrets
 import uuid
 from typing import Literal, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -119,9 +121,23 @@ def health() -> dict:
 def register_device(
     payload: RegisterDeviceRequest,
     client_ip: str = Depends(require_client_ip),
+    authorization: Optional[str] = Header(default=None),
     db: Session = Depends(get_db),
 ) -> dict:
     rate_limiter.check(client_ip)
+    bootstrap_secret = os.environ.get("TURBOFETCH_BOOTSTRAP_SECRET", "").strip()
+    existing_devices = db.query(DeviceModel).count()
+
+    if bootstrap_secret:
+        provided = authorization.removeprefix("Bearer ").strip() if authorization and authorization.startswith("Bearer ") else ""
+        if not hmac.compare_digest(provided, bootstrap_secret):
+            raise HTTPException(status_code=401, detail="Valid bootstrap secret required")
+    elif existing_devices > 0:
+        token = extract_bearer_token(authorization)
+        token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if not db.query(DeviceModel).filter(DeviceModel.token_hash == token_hash).first():
+            raise HTTPException(status_code=401, detail="Authenticated device or operator token required")
+
     default_user = db.query(UserModel).first()
     if not default_user:
         default_user = UserModel(

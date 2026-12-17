@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import platform
@@ -12,7 +13,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Optional
 
-from .downloader import TurboFetchEngine, resolve_confined_path, sanitize_filename
+from .downloader import TurboFetchEngine, resolve_confined_path, sanitize_filename, validate_public_http_url
 from .local_state import LocalStateStore
 from .models import ChunkEvent, ChunkMode, ChunkSizeMode, DownloadJob, DownloadProfile, DownloadStatus
 from .telemetry import DownloadMetricsEvent
@@ -28,10 +29,20 @@ def _open_local_path(target: Path) -> None:
         subprocess.Popen(["xdg-open", str(target)])
 
 
+def _allowed_origins() -> set[str]:
+    origins = {"http://localhost:3000", "http://127.0.0.1:3000"}
+    extra = os.environ.get("TURBOFETCH_ALLOWED_ORIGINS", "")
+    for item in extra.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned.startswith("https://") or cleaned.startswith("http://localhost") or cleaned.startswith("http://127.0.0.1"):
+            origins.add(cleaned)
+    return origins
+
+
 class LocalIPCServer:
     """
     Localhost-only (127.0.0.1) IPC server bridging Flutter Desktop / Web Dashboard
-    to the local Python TurboFetchEngine process.
+    to the local Python TurboFetchEngine process with Bearer token & CORS origin checks.
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 47820, db_path: str = "./turbofetch_local.db") -> None:
@@ -57,6 +68,13 @@ class LocalIPCServer:
         if len(bucket) > 120:
             del bucket[:-120]
 
+    def _is_authorized(self, headers: dict[str, str]) -> bool:
+        auth = headers.get("authorization", "")
+        if not auth.startswith("Bearer "):
+            return False
+        token = auth[7:].strip()
+        return bool(token) and hmac.compare_digest(token, self.ipc_token)
+
     async def handle_connection(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
             request_line = await reader.readline()
@@ -76,11 +94,17 @@ class LocalIPCServer:
                     k, v = line.decode("utf-8", errors="replace").split(":", 1)
                     headers[k.strip().lower()] = v.strip()
 
+            origin = headers.get("origin", "").rstrip("/")
+            allowed_origin = origin if origin in _allowed_origins() else None
+
             content_length = int(headers.get("content-length", "0"))
+            if content_length < 0 or content_length > 1024 * 1024:
+                await self._send_json(writer, HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Payload too large"}, allowed_origin)
+                return
             body_raw = await reader.readexactly(content_length) if content_length > 0 else b""
 
             if method == "OPTIONS":
-                await self._send_json(writer, HTTPStatus.NO_CONTENT, {})
+                await self._send_json(writer, HTTPStatus.NO_CONTENT, {}, allowed_origin)
                 return
 
             if path == "/health" and method == "GET":
@@ -91,14 +115,23 @@ class LocalIPCServer:
                         "engine": "turbofetch-core",
                         "status": "ready",
                         "local_only": True,
-                        "jobs_count": len(self.store.list_jobs()),
                     },
+                    allowed_origin,
+                )
+                return
+
+            if not self._is_authorized(headers):
+                await self._send_json(
+                    writer,
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "Valid Bearer TURBOFETCH_IPC_TOKEN required"},
+                    allowed_origin,
                 )
                 return
 
             if path == "/jobs" and method == "GET":
                 jobs = [asdict(j) for j in self.store.list_jobs()]
-                await self._send_json(writer, HTTPStatus.OK, {"jobs": jobs})
+                await self._send_json(writer, HTTPStatus.OK, {"jobs": jobs}, allowed_origin)
                 return
 
             if path.startswith("/jobs/") and method == "GET":
@@ -107,7 +140,7 @@ class LocalIPCServer:
                     job_id = segments[1]
                     job = self.store.get_job(job_id)
                     if not job:
-                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"}, allowed_origin)
                         return
                     await self._send_json(
                         writer,
@@ -117,15 +150,18 @@ class LocalIPCServer:
                             "metrics": self.latest_metrics.get(job_id),
                             "chunk_events": self.recent_chunk_events.get(job_id, []),
                         },
+                        allowed_origin,
                     )
                     return
 
             if path == "/jobs" and method == "POST":
                 payload = json.loads(body_raw.decode("utf-8") or "{}")
-                url = str(payload.get("url", "")).strip()
-                if not (url.startswith("http://") or url.startswith("https://")):
-                    await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": "Invalid URL scheme"})
+                try:
+                    url = validate_public_http_url(str(payload.get("url", "")))
+                except ValueError as err:
+                    await self._send_json(writer, HTTPStatus.FORBIDDEN, {"error": str(err)}, allowed_origin)
                     return
+
                 job_id = str(payload.get("id") or uuid.uuid4())
                 filename = sanitize_filename(str(payload.get("filename") or "download.bin"))
                 dest = str(payload.get("destination_dir") or str(Path.home() / "Downloads" / "TurboFetch"))
@@ -160,7 +196,7 @@ class LocalIPCServer:
                     expected_sha256=expected_sha256,
                 )
                 self.engine.start_job(job)
-                await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)})
+                await self._send_json(writer, HTTPStatus.CREATED, {"job": asdict(job)}, allowed_origin)
                 return
 
             if path == "/settings" and method == "PATCH":
@@ -171,6 +207,7 @@ class LocalIPCServer:
                     writer,
                     HTTPStatus.OK,
                     {"max_concurrent_downloads": self.engine.max_concurrent_downloads},
+                    allowed_origin,
                 )
                 return
 
@@ -189,9 +226,9 @@ class LocalIPCServer:
                         auto_adjust_connections=bool(payload["auto_adjust_connections"]) if "auto_adjust_connections" in payload else None,
                     )
                     if not updated:
-                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"}, allowed_origin)
                         return
-                    await self._send_json(writer, HTTPStatus.OK, {"job": asdict(updated)})
+                    await self._send_json(writer, HTTPStatus.OK, {"job": asdict(updated)}, allowed_origin)
                     return
 
             if path.startswith("/jobs/") and method == "POST":
@@ -211,42 +248,51 @@ class LocalIPCServer:
                     elif action in ("open-file", "open-folder"):
                         job = self.store.get_job(job_id)
                         if not job:
-                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"})
+                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Job not found"}, allowed_origin)
                             return
                         try:
                             target_file = resolve_confined_path(job.destination_dir, job.filename)
                         except ValueError as err:
-                            await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(err)})
+                            await self._send_json(writer, HTTPStatus.BAD_REQUEST, {"error": str(err)}, allowed_origin)
                             return
                         target = target_file if action == "open-file" else target_file.parent
                         if not target.exists():
-                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": f"Path does not exist: {target}"})
+                            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": f"Path does not exist: {target}"}, allowed_origin)
                             return
                         _open_local_path(target)
                     else:
-                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Unknown action"})
+                        await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Unknown action"}, allowed_origin)
                         return
-                    await self._send_json(writer, HTTPStatus.OK, {"status": "ok", "job_id": job_id, "action": action})
+                    await self._send_json(writer, HTTPStatus.OK, {"status": "ok", "job_id": job_id, "action": action}, allowed_origin)
                     return
 
-            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Not found"})
+            await self._send_json(writer, HTTPStatus.NOT_FOUND, {"error": "Not found"}, allowed_origin)
         finally:
             writer.close()
             await writer.wait_closed()
 
-    async def _send_json(self, writer: asyncio.StreamWriter, status: HTTPStatus, payload: Any) -> None:
+    async def _send_json(
+        self,
+        writer: asyncio.StreamWriter,
+        status: HTTPStatus,
+        payload: Any,
+        allowed_origin: Optional[str] = None,
+    ) -> None:
         body = b"" if status == HTTPStatus.NO_CONTENT else json.dumps(payload).encode("utf-8")
         headers = [
             f"HTTP/1.1 {status.value} {status.phrase}",
             "Content-Type: application/json",
             f"Content-Length: {len(body)}",
-            "Access-Control-Allow-Origin: http://localhost:3000",
-            "Access-Control-Allow-Methods: GET, POST, PATCH, OPTIONS",
-            "Access-Control-Allow-Headers: Content-Type, Authorization",
-            "Connection: close",
-            "",
-            "",
+            "X-Content-Type-Options: nosniff",
         ]
+        if allowed_origin:
+            headers.extend([
+                f"Access-Control-Allow-Origin: {allowed_origin}",
+                "Vary: Origin",
+                "Access-Control-Allow-Methods: GET, POST, PATCH, OPTIONS",
+                "Access-Control-Allow-Headers: Content-Type, Authorization",
+            ])
+        headers.extend(["Connection: close", "", ""])
         writer.write("\r\n".join(headers).encode("utf-8") + body)
         await writer.drain()
 
@@ -257,4 +303,6 @@ class LocalIPCServer:
 
 
 if __name__ == "__main__":  # pragma: no cover
-    asyncio.run(LocalIPCServer().serve_forever())
+    srv = LocalIPCServer()
+    print(f"TurboFetch Local IPC listening on http://{srv.host}:{srv.port} (IPC Bearer token configured)")
+    asyncio.run(srv.serve_forever())

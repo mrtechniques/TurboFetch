@@ -47,13 +47,17 @@ export function ApplicationSettingsScreen({
   const [scheduleEnabled, setScheduleEnabled] = useState(Boolean(settings.schedule_enabled));
   const [scheduleStart, setScheduleStart] = useState(settings.schedule_start_hhmm);
   const [scheduleEnd, setScheduleEnd] = useState(settings.schedule_end_hhmm);
+  const [creatorName, setCreatorName] = useState(settings.creator_name || 'Shajith');
+  const [creatorGithubUrl, setCreatorGithubUrl] = useState(settings.creator_github_url || '');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setSaved(false);
+    setError(null);
     try {
       const res = await apiClient.updateSettings({
         default_download_dir: defaultDir,
@@ -64,10 +68,14 @@ export function ApplicationSettingsScreen({
         schedule_start_hhmm: scheduleStart,
         schedule_end_hhmm: scheduleEnd,
         theme_mode: mode,
+        creator_name: creatorName.trim() || 'Shajith',
+        creator_github_url: creatorGithubUrl.trim(),
       });
       onUpdated(res.settings);
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save application settings');
     } finally {
       setSaving(false);
     }
@@ -144,6 +152,35 @@ export function ApplicationSettingsScreen({
           />
         </div>
 
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--tf-border)]">
+          <div className="space-y-1.5">
+            <label htmlFor="as-creator" className="block text-sm font-medium text-[var(--tf-text)]">
+              Creator Attribution Name
+            </label>
+            <input
+              id="as-creator"
+              type="text"
+              value={creatorName}
+              onChange={(e) => setCreatorName(e.target.value)}
+              placeholder="Shajith"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label htmlFor="as-github" className="block text-sm font-medium text-[var(--tf-text)]">
+              GitHub Profile / Repo Link
+            </label>
+            <input
+              id="as-github"
+              type="url"
+              value={creatorGithubUrl}
+              onChange={(e) => setCreatorGithubUrl(e.target.value)}
+              placeholder="https://github.com/your-username"
+              className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm font-mono"
+            />
+          </div>
+        </div>
+
         <div className="space-y-3 pt-2 border-t border-[var(--tf-border)]">
           <label className="flex items-center gap-3 text-sm text-[var(--tf-text)] cursor-pointer">
             <input
@@ -215,6 +252,12 @@ export function ApplicationSettingsScreen({
           </div>
         )}
 
+        {error && (
+          <div className="p-3 rounded-lg bg-[var(--tf-error-soft)] border border-red-300 dark:border-red-500/40 text-xs text-red-700 dark:text-red-200">
+            {error}
+          </div>
+        )}
+
         <div className="flex items-center justify-between pt-4 border-t border-[var(--tf-border)]">
           <div className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
             {saved && (
@@ -240,10 +283,10 @@ export function ApplicationSettingsScreen({
         </h2>
         <div className="text-xs text-[var(--tf-text-secondary)] space-y-2 leading-relaxed">
           <p>
-            <strong className="text-[var(--tf-accent)]">Implemented in Live Web Control Plane:</strong> SQLite-backed job queue, SSRF-protected URL validation, WebSocket live synchronization, device token pairing, profile & theme persistence, and real single-stream browser transfer fallback.
+            <strong className="text-[var(--tf-accent)]">Implemented in Live Web Control Plane:</strong> Operator passcode authentication, SQLite-backed job queue, SSRF-protected URL validation, WebSocket live synchronization, device token pairing, profile & theme persistence, and real single-stream browser transfer fallback.
           </p>
           <p>
-            <strong className="text-[var(--tf-accent)]">Implemented in Python Engine & Server Modules:</strong> Adaptive 4–64 / 4–16 HTTP Range controller, Content-Range validator, ETag/Last-Modified chunk invalidation, atomic SQLite chunk storage, localhost IPC bridge, and FastAPI Instabox.sh backend foundation.
+            <strong className="text-[var(--tf-accent)]">Implemented in Python Engine & Server Modules:</strong> Adaptive 4–64 / 4–16 HTTP Range controller, Content-Range validator, ETag/Last-Modified chunk invalidation, atomic SQLite chunk storage, Bearer-authenticated localhost IPC bridge, and FastAPI Instabox.sh backend foundation.
           </p>
           <p>
             <strong className="text-amber-600 dark:text-amber-400">Native Client Scaffolds:</strong> Flutter Windows Desktop file picker & child process launcher and Android Kotlin ForegroundService / WorkManager channels live in{' '}

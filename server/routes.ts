@@ -2,11 +2,28 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { db } from './db.ts';
 import {
+  authenticateBearerToken,
+  getAuthMode,
+  getEnvAdminPasscode,
+  getOperatorAuthRow,
+  getPrincipal,
+  requireAuth,
+  requireOperator,
+} from './auth.ts';
+import {
   apiRateLimiter,
+  extractBearerFromHeader,
+  hashPasscode,
   hashToken,
+  isValidCentralServerUrl,
+  isValidGitHubUrl,
+  isValidLocalEngineUrl,
   sanitizeDirectoryPath,
   sanitizeFilename,
+  signOperatorToken,
   validateSafePublicUrl,
+  verifyEnvPasscode,
+  verifyPasscode,
 } from './security.ts';
 
 export type WsBroadcaster = (event: string, payload: unknown) => void;
@@ -82,6 +99,7 @@ function recordJobEvent(jobId: string, eventType: string, message: string, httpS
 
 export function createApiRouter(broadcast: WsBroadcaster): Router {
   const router = Router();
+  const authLimiter = apiRateLimiter(15);
   router.use(apiRateLimiter(240));
 
   router.get('/health', (_req, res) => {
@@ -91,6 +109,102 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       fileProxyEnabled: false,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  router.get('/auth/status', (req, res) => {
+    const mode = getAuthMode();
+    const token = extractBearerFromHeader(req.headers.authorization);
+    const principal = authenticateBearerToken(token);
+    res.json({
+      authenticated: Boolean(principal),
+      role: principal?.role || null,
+      mode,
+    });
+  });
+
+  router.post('/auth/setup', authLimiter, (req, res) => {
+    if (getEnvAdminPasscode().length > 0) {
+      res.status(409).json({ error: 'Admin passcode is managed via server environment configuration.' });
+      return;
+    }
+
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    const operatorEmail =
+      typeof req.body?.email === 'string' && req.body.email.trim()
+        ? req.body.email.trim().slice(0, 160)
+        : null;
+
+    if (passcode.length < 8 || passcode.length > 128) {
+      res.status(400).json({ error: 'Passcode must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const hash = hashPasscode(passcode);
+
+    const claimed = db.transaction(() => {
+      const existing = db.prepare('SELECT id FROM operator_auth WHERE id = 1').get();
+      if (existing) return false;
+      db.prepare(`
+        INSERT INTO operator_auth (id, operator_email, passcode_hash, token_version, updated_at)
+        VALUES (1, ?, ?, 1, ?)
+      `).run(operatorEmail, hash, now);
+      return true;
+    })();
+
+    if (!claimed) {
+      res.status(409).json({ error: 'Operator passcode has already been claimed. Please sign in.' });
+      return;
+    }
+
+    const token = signOperatorToken(1);
+    res.status(201).json({ token, role: 'operator', mode: 'claimed' });
+  });
+
+  router.post('/auth/login', authLimiter, (req, res) => {
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    if (!passcode) {
+      res.status(400).json({ error: 'Passcode is required.' });
+      return;
+    }
+
+    const envPass = getEnvAdminPasscode();
+    const row = getOperatorAuthRow();
+
+    if (envPass.length > 0) {
+      if (!verifyEnvPasscode(passcode, envPass)) {
+        res.status(401).json({ error: 'Invalid operator passcode.' });
+        return;
+      }
+      const token = signOperatorToken(row?.token_version ?? 1);
+      res.json({ token, role: 'operator', mode: 'env_passcode' });
+      return;
+    }
+
+    if (!row) {
+      res.status(409).json({ error: 'Initial operator setup required before signing in.' });
+      return;
+    }
+
+    if (!verifyPasscode(passcode, row.passcode_hash)) {
+      res.status(401).json({ error: 'Invalid operator passcode.' });
+      return;
+    }
+
+    const token = signOperatorToken(row.token_version);
+    res.json({ token, role: 'operator', mode: 'claimed' });
+  });
+
+  router.use(requireAuth);
+
+  router.post('/auth/logout', requireOperator, (_req, res) => {
+    const row = getOperatorAuthRow();
+    if (row) {
+      db.prepare('UPDATE operator_auth SET token_version = token_version + 1, updated_at = ? WHERE id = 1').run(
+        new Date().toISOString()
+      );
+    }
+    res.json({ signedOut: true });
   });
 
   router.get('/bootstrap', (_req, res) => {
@@ -240,12 +354,21 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
           : 0
         : Number(settings.auto_adjust_connections ?? 1);
 
-    const deviceId = typeof req.body?.device_id === 'string' ? req.body.device_id : 'dev-web-console';
+    const principal = getPrincipal(req);
+    const requestedDeviceId =
+      typeof req.body?.device_id === 'string' && req.body.device_id.trim()
+        ? req.body.device_id.trim()
+        : principal?.deviceId || 'dev-web-console';
+    const existingDevice = db
+      .prepare('SELECT id FROM devices WHERE id = ?')
+      .get(requestedDeviceId) as { id: string } | undefined;
+    const deviceId = existingDevice ? existingDevice.id : 'dev-web-console';
     const expectedSha256 =
       typeof req.body?.expected_sha256 === 'string' && /^[a-fA-F0-9]{64}$/.test(req.body.expected_sha256.trim())
         ? req.body.expected_sha256.trim().toLowerCase()
         : null;
-    const scheduledFor = typeof req.body?.scheduled_for === 'string' && req.body.scheduled_for ? req.body.scheduled_for : null;
+    const rawSched = typeof req.body?.scheduled_for === 'string' ? req.body.scheduled_for.trim() : '';
+    const scheduledFor = rawSched && !Number.isNaN(Date.parse(rawSched)) ? rawSched : null;
 
     if (settings?.detect_duplicates && !req.body?.allow_duplicate) {
       const existing = db
@@ -526,6 +649,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     }
 
     if (Array.isArray(req.body?.chunks)) {
+      if (req.body.chunks.length > 128) {
+        res.status(400).json({ error: 'Maximum 128 chunks supported per sync payload' });
+        return;
+      }
       const insertChunk = db.prepare(`
         INSERT INTO download_chunks (
           job_id, chunk_index, chunk_id, start_byte, end_byte,
@@ -545,23 +672,23 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       `);
       const tx = db.transaction((chunks: Array<Record<string, unknown>>) => {
         for (const c of chunks) {
-          const idx = Number(c.chunk_index || 0);
+          const idx = clampInt(Number(c.chunk_index ?? 0), 0, 10000, 0);
           const st = typeof c.status === 'string' && VALID_CHUNK_STATUSES.has(c.status.toUpperCase())
             ? c.status.toUpperCase()
             : 'PENDING';
           insertChunk.run(
             req.params.id,
             idx,
-            typeof c.chunk_id === 'string' && c.chunk_id ? c.chunk_id : `${req.params.id}:chunk_${idx}`,
-            Number(c.start_byte ?? c.byte_start ?? 0),
-            Number(c.end_byte ?? c.byte_end ?? 0),
-            Number(c.downloaded_bytes ?? 0),
+            typeof c.chunk_id === 'string' && c.chunk_id ? c.chunk_id.slice(0, 80) : `${req.params.id}:chunk_${idx}`,
+            Math.max(0, Math.floor(Number(c.start_byte ?? c.byte_start ?? 0))),
+            Math.max(0, Math.floor(Number(c.end_byte ?? c.byte_end ?? 0))),
+            Math.max(0, Math.floor(Number(c.downloaded_bytes ?? 0))),
             st,
-            typeof c.connection_id === 'string' ? c.connection_id : null,
-            typeof c.http_status === 'number' ? c.http_status : null,
-            Number(c.retry_count ?? 0),
-            Number(c.speed_bps ?? c.speed ?? 0),
-            typeof c.last_error === 'string' ? c.last_error : (typeof c.error === 'string' ? c.error : null),
+            typeof c.connection_id === 'string' ? c.connection_id.slice(0, 64) : null,
+            typeof c.http_status === 'number' ? clampInt(c.http_status, 100, 599, 200) : null,
+            clampInt(Number(c.retry_count ?? 0), 0, 100, 0),
+            Math.max(0, Math.floor(Number(c.speed_bps ?? c.speed ?? 0))),
+            typeof c.last_error === 'string' ? c.last_error.slice(0, 300) : (typeof c.error === 'string' ? c.error.slice(0, 300) : null),
             now
           );
         }
@@ -719,7 +846,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ history });
   });
 
-  router.delete('/history', (_req, res) => {
+  router.delete('/history', requireOperator, (_req, res) => {
     db.prepare('DELETE FROM download_history').run();
     broadcast('history.cleared', {});
     res.json({ cleared: true });
@@ -732,7 +859,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ devices });
   });
 
-  router.post('/devices', (req, res) => {
+  router.post('/devices', requireOperator, (req, res) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
     const platform = req.body?.platform;
     if (name.length < 2 || !['windows', 'android', 'web'].includes(platform)) {
@@ -767,7 +894,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.status(201).json({ device, issuedTokenOnce: rawToken });
   });
 
-  router.delete('/devices/:id', (req, res) => {
+  router.delete('/devices/:id', requireOperator, (req, res) => {
     if (req.params.id === 'dev-web-console') {
       res.status(400).json({ error: 'Cannot remove primary Web Control Plane device' });
       return;
@@ -788,6 +915,20 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
 
   router.patch('/settings', (req, res) => {
     const current = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
+
+    if (typeof req.body?.local_engine_url === 'string' && !isValidLocalEngineUrl(req.body.local_engine_url)) {
+      res.status(400).json({ error: 'Local engine endpoint must target localhost or 127.0.0.1 over http/https' });
+      return;
+    }
+    if (typeof req.body?.central_server_url === 'string' && !isValidCentralServerUrl(req.body.central_server_url)) {
+      res.status(400).json({ error: 'Central server URL must use https:// (or http://localhost for local dev)' });
+      return;
+    }
+    if (typeof req.body?.creator_github_url === 'string' && !isValidGitHubUrl(req.body.creator_github_url)) {
+      res.status(400).json({ error: 'GitHub link must be a valid https://github.com/<username> or repository URL' });
+      return;
+    }
+
     const next = {
       default_profile: req.body?.default_profile === 'balanced' ? 'balanced' : (req.body?.default_profile === 'max_speed' ? 'max_speed' : current.default_profile),
       default_download_dir: typeof req.body?.default_download_dir === 'string' ? sanitizeDirectoryPath(req.body.default_download_dir) : current.default_download_dir,
@@ -800,8 +941,8 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       schedule_enabled: typeof req.body?.schedule_enabled === 'boolean' ? (req.body.schedule_enabled ? 1 : 0) : current.schedule_enabled,
       schedule_start_hhmm: typeof req.body?.schedule_start_hhmm === 'string' ? req.body.schedule_start_hhmm.slice(0, 5) : current.schedule_start_hhmm,
       schedule_end_hhmm: typeof req.body?.schedule_end_hhmm === 'string' ? req.body.schedule_end_hhmm.slice(0, 5) : current.schedule_end_hhmm,
-      local_engine_url: typeof req.body?.local_engine_url === 'string' ? req.body.local_engine_url.slice(0, 120) : current.local_engine_url,
-      central_server_url: typeof req.body?.central_server_url === 'string' ? req.body.central_server_url.slice(0, 160) : current.central_server_url,
+      local_engine_url: typeof req.body?.local_engine_url === 'string' ? req.body.local_engine_url.trim().slice(0, 120) : current.local_engine_url,
+      central_server_url: typeof req.body?.central_server_url === 'string' ? req.body.central_server_url.trim().slice(0, 160) : current.central_server_url,
       detect_duplicates: typeof req.body?.detect_duplicates === 'boolean' ? (req.body.detect_duplicates ? 1 : 0) : current.detect_duplicates,
       ffmpeg_enabled: typeof req.body?.ffmpeg_enabled === 'boolean' ? (req.body.ffmpeg_enabled ? 1 : 0) : current.ffmpeg_enabled,
       chunk_mode: req.body?.chunk_mode === 'manual' ? 'manual' : (req.body?.chunk_mode === 'automatic' ? 'automatic' : current.chunk_mode),
@@ -814,6 +955,14 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         req.body?.theme_mode === 'dark' || req.body?.theme_mode === 'system' || req.body?.theme_mode === 'light'
           ? req.body.theme_mode
           : (current.theme_mode || 'light'),
+      creator_name:
+        typeof req.body?.creator_name === 'string' && req.body.creator_name.trim()
+          ? req.body.creator_name.trim().slice(0, 80)
+          : (current.creator_name || 'Shajith'),
+      creator_github_url:
+        typeof req.body?.creator_github_url === 'string'
+          ? req.body.creator_github_url.trim().slice(0, 200)
+          : (current.creator_github_url || ''),
       updated_at: new Date().toISOString(),
     };
 
@@ -841,6 +990,8 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         connection_timeout_seconds = @connection_timeout_seconds,
         auto_adjust_connections = @auto_adjust_connections,
         theme_mode = @theme_mode,
+        creator_name = @creator_name,
+        creator_github_url = @creator_github_url,
         updated_at = @updated_at
       WHERE id = 1
     `).run(next);

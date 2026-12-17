@@ -162,6 +162,8 @@ export interface AppSettings {
   connection_timeout_seconds: number;
   auto_adjust_connections: number;
   theme_mode?: ThemeMode;
+  creator_name?: string;
+  creator_github_url?: string;
   updated_at: string;
 }
 
