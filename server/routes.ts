@@ -2,28 +2,19 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { db } from './db.ts';
 import {
-  authenticateBearerToken,
-  getAuthMode,
-  getEnvAdminPasscode,
-  getOperatorAuthRow,
   getPrincipal,
   requireAuth,
   requireOperator,
 } from './auth.ts';
 import {
   apiRateLimiter,
-  extractBearerFromHeader,
-  hashPasscode,
   hashToken,
   isValidCentralServerUrl,
   isValidGitHubUrl,
   isValidLocalEngineUrl,
   sanitizeDirectoryPath,
   sanitizeFilename,
-  signOperatorToken,
   validateSafePublicUrl,
-  verifyEnvPasscode,
-  verifyPasscode,
 } from './security.ts';
 
 export type WsBroadcaster = (event: string, payload: unknown) => void;
@@ -99,7 +90,6 @@ function recordJobEvent(jobId: string, eventType: string, message: string, httpS
 
 export function createApiRouter(broadcast: WsBroadcaster): Router {
   const router = Router();
-  const authLimiter = apiRateLimiter(15);
   router.use(apiRateLimiter(240));
 
   router.get('/health', (_req, res) => {
@@ -111,101 +101,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     });
   });
 
-  router.get('/auth/status', (req, res) => {
-    const mode = getAuthMode();
-    const token = extractBearerFromHeader(req.headers.authorization);
-    const principal = authenticateBearerToken(token);
-    res.json({
-      authenticated: Boolean(principal),
-      role: principal?.role || null,
-      mode,
-    });
-  });
-
-  router.post('/auth/setup', authLimiter, (req, res) => {
-    if (getEnvAdminPasscode().length > 0) {
-      res.status(409).json({ error: 'Admin passcode is managed via server environment configuration.' });
-      return;
-    }
-
-    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-    const operatorEmail =
-      typeof req.body?.email === 'string' && req.body.email.trim()
-        ? req.body.email.trim().slice(0, 160)
-        : null;
-
-    if (passcode.length < 8 || passcode.length > 128) {
-      res.status(400).json({ error: 'Passcode must be between 8 and 128 characters.' });
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const hash = hashPasscode(passcode);
-
-    const claimed = db.transaction(() => {
-      const existing = db.prepare('SELECT id FROM operator_auth WHERE id = 1').get();
-      if (existing) return false;
-      db.prepare(`
-        INSERT INTO operator_auth (id, operator_email, passcode_hash, token_version, updated_at)
-        VALUES (1, ?, ?, 1, ?)
-      `).run(operatorEmail, hash, now);
-      return true;
-    })();
-
-    if (!claimed) {
-      res.status(409).json({ error: 'Operator passcode has already been claimed. Please sign in.' });
-      return;
-    }
-
-    const token = signOperatorToken(1);
-    res.status(201).json({ token, role: 'operator', mode: 'claimed' });
-  });
-
-  router.post('/auth/login', authLimiter, (req, res) => {
-    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
-    if (!passcode) {
-      res.status(400).json({ error: 'Passcode is required.' });
-      return;
-    }
-
-    const envPass = getEnvAdminPasscode();
-    const row = getOperatorAuthRow();
-
-    if (envPass.length > 0) {
-      if (!verifyEnvPasscode(passcode, envPass)) {
-        res.status(401).json({ error: 'Invalid operator passcode.' });
-        return;
-      }
-      const token = signOperatorToken(row?.token_version ?? 1);
-      res.json({ token, role: 'operator', mode: 'env_passcode' });
-      return;
-    }
-
-    if (!row) {
-      res.status(409).json({ error: 'Initial operator setup required before signing in.' });
-      return;
-    }
-
-    if (!verifyPasscode(passcode, row.passcode_hash)) {
-      res.status(401).json({ error: 'Invalid operator passcode.' });
-      return;
-    }
-
-    const token = signOperatorToken(row.token_version);
-    res.json({ token, role: 'operator', mode: 'claimed' });
-  });
-
   router.use(requireAuth);
-
-  router.post('/auth/logout', requireOperator, (_req, res) => {
-    const row = getOperatorAuthRow();
-    if (row) {
-      db.prepare('UPDATE operator_auth SET token_version = token_version + 1, updated_at = ? WHERE id = 1').run(
-        new Date().toISOString()
-      );
-    }
-    res.json({ signedOut: true });
-  });
 
   router.get('/bootstrap', (_req, res) => {
     const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();

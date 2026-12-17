@@ -10,7 +10,6 @@ import {
   Laptop,
   LayoutDashboard,
   ListOrdered,
-  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   PlusCircle,
@@ -44,7 +43,6 @@ interface SidebarProps {
   onCloseMobile: () => void;
   creatorName?: string;
   creatorGithubUrl?: string;
-  onSignOut: () => void;
 }
 
 function isSafeGithubHref(raw?: string): string | null {
@@ -74,7 +72,6 @@ export function Sidebar({
   onCloseMobile,
   creatorName,
   creatorGithubUrl,
-  onSignOut,
 }: SidebarProps) {
   const safeGithub = isSafeGithubHref(creatorGithubUrl);
   const groups: NavGroup[] = [
@@ -280,28 +277,8 @@ export function Sidebar({
                     </button>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={onSignOut}
-                  title="Sign out"
-                  aria-label="Sign out"
-                  className="p-1.5 text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--tf-surface-hover)] rounded-md"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
               </div>
             </>
-          )}
-          {collapsed && (
-            <button
-              type="button"
-              onClick={onSignOut}
-              title="Sign out"
-              aria-label="Sign out"
-              className="w-full flex justify-center p-1.5 text-[var(--tf-text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-[var(--tf-surface-hover)] rounded-md"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           )}
         </div>
       </aside>

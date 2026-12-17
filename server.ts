@@ -5,7 +5,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { initDatabase } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
-import { authenticateBearerToken } from './server/auth.ts';
+import { authenticateDeviceToken } from './server/auth.ts';
 
 const PORT = 3000;
 
@@ -39,8 +39,7 @@ async function startServer(): Promise<void> {
         return;
       }
       const token = parsed.searchParams.get('token');
-      const principal = authenticateBearerToken(token);
-      if (!principal) {
+      if (token && !authenticateDeviceToken(token)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;

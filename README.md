@@ -55,7 +55,7 @@ Before promoting a `.turbofetch.part` file to its final destination, the verifie
 - **Browser Download Capture & Companion Extension**: Can be enabled or disabled in Settings and via the Manifest V3 companion extension in [`clients/browser_extension/`](clients/browser_extension/). Supports drag-and-drop URL capture, `?capture=` handoff links, context-menu *"Download with TURBOFETCH"*, and optional interception of browser downloads into the local Python engine.
 
 ### 5. Security Architecture
-- **Operator Passcode Gate & Device Tokens**: `scrypt` passcode hashing, HMAC-SHA256 in-memory session tokens (never persisted in `localStorage`/`sessionStorage`), constant-time Bearer checks, rate limiting, and authenticated `/ws` upgrades.
+- **Paired Device Tokens & Direct Control Plane**: Opens straight into the workspace with no passcode login wall, while remote desktop/mobile clients authenticate with SHA-256 hashed device pairing tokens (`tf_...`) over Bearer auth.
 - **Loopback IPC Security**: Local Python daemon binds only to `127.0.0.1`, enforces `Authorization: Bearer` tokens, limits payload sizes, and enforces an explicit CORS allowlist (`TURBOFETCH_ALLOWED_ORIGINS`).
 - **SSRF & Path Traversal Prevention**: Blocks loopback, private subnets, cloud metadata (`169.254.169.254`), `.local`/`.internal` hostnames, and embedded URL credentials (including across HTTP redirects), and confines output writes inside the chosen destination directory.
 
@@ -73,7 +73,7 @@ Before promoting a `.turbofetch.part` file to its final destination, the verifie
 npm install
 npm run dev
 ```
-Open the app in your browser and claim your first-run operator passcode (or set `TURBOFETCH_ADMIN_PASSCODE` in environment secrets).
+Open the app in your browser to start managing downloads immediately.
 
 For production builds:
 ```bash

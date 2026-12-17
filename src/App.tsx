@@ -15,12 +15,11 @@ import { DownloadProfilesScreen } from './screens/DownloadProfilesScreen';
 import { DeviceManagementScreen } from './screens/DeviceManagementScreen';
 import { ApplicationSettingsScreen } from './screens/ApplicationSettingsScreen';
 import { AboutScreen } from './screens/AboutScreen';
-import { OperatorAuthGate } from './components/auth/OperatorAuthGate';
 import {
   ClipboardCaptureBanner,
   type CapturedLinkOffer,
 } from './components/common/ClipboardCaptureBanner';
-import { apiClient, getAuthToken, setAuthToken, setOnUnauthorized } from './services/apiClient';
+import { apiClient } from './services/apiClient';
 import {
   abortBrowserTransfer,
   checkLocalPythonEngine,
@@ -55,15 +54,6 @@ export default function App() {
       return false;
     }
   });
-  const [authState, setAuthState] = useState<{
-    checked: boolean;
-    authenticated: boolean;
-    mode: 'env_passcode' | 'claimed' | 'setup_required';
-  }>({
-    checked: false,
-    authenticated: false,
-    mode: 'setup_required',
-  });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -85,40 +75,7 @@ export default function App() {
     checkedAt: new Date().toISOString(),
   });
 
-  const checkAuth = useCallback(async () => {
-    try {
-      const status = await apiClient.getAuthStatus();
-      setAuthState({
-        checked: true,
-        authenticated: status.authenticated && Boolean(getAuthToken()),
-        mode: status.mode,
-      });
-    } catch {
-      setAuthState({
-        checked: true,
-        authenticated: false,
-        mode: 'setup_required',
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    setOnUnauthorized(() => {
-      setAuthToken(null);
-      setSettings(null);
-      setJobs([]);
-      setDevices([]);
-      setHistory([]);
-      setAnalytics(null);
-      setWsConnected(false);
-      void checkAuth();
-    });
-    void checkAuth();
-    return () => setOnUnauthorized(null);
-  }, [checkAuth]);
-
   const refreshData = useCallback(async () => {
-    if (!getAuthToken()) return;
     try {
       const [boot, stats] = await Promise.all([apiClient.bootstrap(), apiClient.getAnalytics()]);
       setSettings(boot.settings);
@@ -150,16 +107,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authState.authenticated) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     void refreshData();
-  }, [authState.authenticated, refreshData]);
+  }, [refreshData]);
 
   useEffect(() => {
-    if (!authState.authenticated || !settings?.local_engine_url) return;
+    if (!settings?.local_engine_url) return;
     let active = true;
     const probe = async () => {
       const res = await checkLocalPythonEngine(settings.local_engine_url);
@@ -171,27 +124,22 @@ export default function App() {
       active = false;
       clearInterval(timer);
     };
-  }, [authState.authenticated, settings?.local_engine_url]);
+  }, [settings?.local_engine_url]);
 
   useEffect(() => {
-    const token = getAuthToken();
-    if (!authState.authenticated || !token) {
-      setWsConnected(false);
-      return;
-    }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unmounted = false;
 
     const connect = () => {
-      if (unmounted || !getAuthToken()) return;
+      if (unmounted) return;
       ws = new WebSocket(wsUrl);
       ws.onopen = () => setWsConnected(true);
       ws.onclose = () => {
         setWsConnected(false);
-        if (!unmounted && getAuthToken()) {
+        if (!unmounted) {
           reconnectTimer = setTimeout(connect, 3000);
         }
       };
@@ -206,10 +154,9 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [authState.authenticated, refreshData]);
+  }, [refreshData]);
 
   useEffect(() => {
-    if (!authState.authenticated) return;
 
     const handleNetworkRecovered = () => {
       if (!navigator.onLine) return;
@@ -244,7 +191,7 @@ export default function App() {
       window.removeEventListener('online', handleNetworkRecovered);
       navConn?.removeEventListener?.('change', handleNetworkRecovered);
     };
-  }, [authState.authenticated, jobs, localEngineHealth.reachable, settings?.local_engine_url, refreshData]);
+  }, [jobs, localEngineHealth.reachable, settings?.local_engine_url, refreshData]);
 
   const tryOfferCapturedUrl = useCallback(
     (rawText: string, source: CapturedLinkOffer['source']) => {
@@ -268,7 +215,7 @@ export default function App() {
 
   // Optional Clipboard Link Detection (only runs when enabled by user in Settings)
   useEffect(() => {
-    if (!authState.authenticated || !settings?.clipboard_watch_enabled) {
+    if (!settings?.clipboard_watch_enabled) {
       setCapturedOffer((prev) => (prev?.source === 'clipboard' ? null : prev));
       return;
     }
@@ -312,11 +259,11 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisibility);
       document.removeEventListener('copy', handleCopy);
     };
-  }, [authState.authenticated, settings?.clipboard_watch_enabled, tryOfferCapturedUrl]);
+  }, [settings?.clipboard_watch_enabled, tryOfferCapturedUrl]);
 
   // Optional Browser Download Capture (drag-and-drop links, ?capture= handoff, and anchor interception)
   useEffect(() => {
-    if (!authState.authenticated || !settings?.browser_capture_enabled) {
+    if (!settings?.browser_capture_enabled) {
       setCapturedOffer((prev) =>
         prev && prev.source !== 'clipboard' ? null : prev
       );
@@ -358,7 +305,7 @@ export default function App() {
       document.removeEventListener('dragover', handleDragOver);
       document.removeEventListener('drop', handleDrop);
     };
-  }, [authState.authenticated, settings?.browser_capture_enabled, tryOfferCapturedUrl]);
+  }, [settings?.browser_capture_enabled, tryOfferCapturedUrl]);
 
   const handleToggleCollapse = () => {
     setSidebarCollapsed((prev) => {
@@ -513,23 +460,6 @@ export default function App() {
     await refreshData();
   };
 
-  const handleSignOut = async () => {
-    try {
-      await apiClient.logoutOperator();
-    } catch {
-      // ignore network error during sign-out
-    }
-    setAuthToken(null);
-    setSettings(null);
-    setJobs([]);
-    setDevices([]);
-    setHistory([]);
-    setAnalytics(null);
-    setWsConnected(false);
-    setAuthState((prev) => ({ ...prev, authenticated: false }));
-    void checkAuth();
-  };
-
   const activeCount = jobs.filter((j) =>
     ['downloading', 'probing', 'verifying'].includes(j.status)
   ).length;
@@ -537,29 +467,6 @@ export default function App() {
   const completedCount = jobs.filter((j) => j.status === 'completed').length;
 
   const activeProfile: DownloadProfileId = settings?.default_profile || 'max_speed';
-
-  if (!authState.checked) {
-    return (
-      <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
-        <div className="min-h-screen bg-[var(--tf-bg-secondary)] flex items-center justify-center p-6">
-          <div className="w-64 h-12 rounded-xl bg-[var(--tf-surface)] border border-[var(--tf-border)] animate-pulse" />
-        </div>
-      </ThemeProvider>
-    );
-  }
-
-  if (!authState.authenticated) {
-    return (
-      <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
-        <OperatorAuthGate
-          mode={authState.mode}
-          onAuthenticated={() => {
-            setAuthState((prev) => ({ ...prev, authenticated: true }));
-          }}
-        />
-      </ThemeProvider>
-    );
-  }
 
   return (
     <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
@@ -578,7 +485,6 @@ export default function App() {
           onCloseMobile={() => setMobileMenuOpen(false)}
           creatorName={settings?.creator_name}
           creatorGithubUrl={settings?.creator_github_url}
-          onSignOut={() => void handleSignOut()}
         />
 
         <div className="flex-1 min-w-0 flex flex-col min-h-screen">
