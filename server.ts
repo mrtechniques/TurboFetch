@@ -7,7 +7,46 @@ import { initDatabase } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
 import { authenticateDeviceToken } from './server/auth.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+
+const configuredAllowedOrigins = new Set(
+  (process.env.TURBOFETCH_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .flatMap((entry) => {
+      try {
+        return [new URL(entry).origin];
+      } catch {
+        return [];
+      }
+    })
+);
+
+function isOriginAllowed(origin: string | undefined, requestHost: string | undefined): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    if (requestHost && parsed.host.toLowerCase() === requestHost.toLowerCase()) {
+      return true;
+    }
+    if (configuredAllowedOrigins.has(parsed.origin)) {
+      return true;
+    }
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 async function startServer(): Promise<void> {
   initDatabase();
@@ -28,6 +67,39 @@ async function startServer(): Promise<void> {
     next();
   });
 
+  // Strict origin-allowlist CORS middleware for Vercel -> Instabox VPS requests
+  app.use('/api/v1', (req, res, next) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    res.setHeader('Vary', 'Origin');
+
+    if (origin) {
+      const hostHeader =
+        typeof req.headers['x-forwarded-host'] === 'string'
+          ? req.headers['x-forwarded-host'].split(',')[0].trim()
+          : req.headers.host;
+
+      if (!isOriginAllowed(origin, hostHeader)) {
+        res.status(403).json({ error: 'Origin not allowed by CORS policy' });
+        return;
+      }
+
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+      res.setHeader('Access-Control-Max-Age', '86400');
+
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    } else if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
 
@@ -35,6 +107,16 @@ async function startServer(): Promise<void> {
     try {
       const parsed = new URL(request.url || '/', 'http://localhost');
       if (parsed.pathname !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      const origin = typeof request.headers.origin === 'string' ? request.headers.origin : undefined;
+      const hostHeader =
+        typeof request.headers['x-forwarded-host'] === 'string'
+          ? request.headers['x-forwarded-host'].split(',')[0].trim()
+          : request.headers.host;
+      if (!isOriginAllowed(origin, hostHeader)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
       }
@@ -72,6 +154,20 @@ async function startServer(): Promise<void> {
   });
 
   app.use('/api/v1', createApiRouter(broadcast));
+
+  // Global JSON error handler: never expose stack traces or internal server details
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err instanceof SyntaxError && 'status' in err && (err as { status?: number }).status === 400) {
+      res.status(400).json({ error: 'Invalid JSON request payload' });
+      return;
+    }
+    console.error('Unhandled control-plane API error:', err instanceof Error ? err.message : 'Unknown error');
+    res.status(500).json({ error: 'Internal server error' });
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

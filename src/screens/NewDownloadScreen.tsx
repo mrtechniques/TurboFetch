@@ -338,7 +338,7 @@ export function NewDownloadScreen({
               className="w-full px-3.5 py-2.5 tf-input rounded-lg text-sm"
             >
               <option value="local_python_engine">
-                Local Python Engine ({localEngineReachable ? 'Connected' : '127.0.0.1:47820'})
+                Local Python Engine ({localEngineReachable ? 'Connected' : 'Local Device Offline'})
               </option>
               <option value="device_queue">Queue for Paired Desktop / Android Device</option>
               <option value="browser_single_stream">Direct Browser Fetch (Single-Stream Fallback)</option>

@@ -5,6 +5,7 @@ import {
   checkLocalPythonEngine,
   getLocalIpcToken,
   setLocalIpcToken,
+  updateLocalPythonSettings,
   type LocalEngineHealth,
 } from '../services/localEngineClient';
 import { DownloadConfigurationPanel } from '../components/downloads/DownloadConfigurationPanel';
@@ -70,13 +71,9 @@ export function ConnectionSettingsScreen({
       });
       onUpdated(res.settings);
       if (localEngineHealth.reachable) {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (ipcToken.trim()) headers.Authorization = `Bearer ${ipcToken.trim()}`;
-        await fetch(`${localEngineUrl.replace(/\/$/, '')}/settings`, {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify({ max_concurrent_downloads: config.max_concurrent_downloads }),
-        }).catch(() => {});
+        await updateLocalPythonSettings(localEngineUrl, {
+          max_concurrent_downloads: config.max_concurrent_downloads,
+        });
       }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2000);

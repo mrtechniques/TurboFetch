@@ -18,6 +18,32 @@ import type {
   SpeedSampleRecord,
 } from '../types/turbofetch';
 
+import { buildApiUrl, runtimeEnv } from '../config/env';
+
+let inMemoryControlPlaneToken = '';
+
+export function setControlPlaneToken(token: string): void {
+  inMemoryControlPlaneToken = token.trim();
+}
+
+export function getControlPlaneToken(): string {
+  return inMemoryControlPlaneToken;
+}
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly isAuthError: boolean;
+  readonly isNetworkError: boolean;
+
+  constructor(message: string, status = 0, isNetworkError = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.isAuthError = status === 401 || status === 403;
+    this.isNetworkError = isNetworkError;
+  }
+}
+
 export interface BootstrapPayload {
   settings: AppSettings;
   devices: DeviceRecord[];
@@ -40,21 +66,77 @@ export interface InspectResponse {
   error?: string;
 }
 
-async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+async function requestJson<T>(apiPath: string, init?: RequestInit): Promise<T> {
+  if (runtimeEnv.configError) {
+    throw new ApiError(runtimeEnv.configError, 0, true);
+  }
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((init?.headers as Record<string, string>) || {}),
   };
-
-  const res = await fetch(url, {
-    ...init,
-    headers,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+  if (inMemoryControlPlaneToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${inMemoryControlPlaneToken}`;
   }
-  return data as T;
+
+  const controller = new AbortController();
+  const timeoutMs = 15000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (init?.signal) {
+    init.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+
+  try {
+    const res = await fetch(buildApiUrl(apiPath), {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      if (contentType.includes('text/html')) {
+        throw new ApiError(
+          'Control plane endpoint returned HTML instead of JSON. Configure VITE_API_BASE_URL to target your backend server.',
+          res.status || 502,
+          true
+        );
+      }
+      if (!res.ok) {
+        throw new ApiError(`Request failed (${res.status})`, res.status);
+      }
+      return {} as T;
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401) {
+        throw new ApiError(data.error || 'Authentication required or device token expired.', 401);
+      }
+      if (res.status === 403) {
+        throw new ApiError(data.error || 'Request forbidden by backend security or CORS policy.', 403);
+      }
+      if (res.status >= 500) {
+        throw new ApiError('Control plane server encountered an internal error. Please retry.', res.status);
+      }
+      throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw err;
+    }
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new ApiError('Control plane request timed out. Verify your backend server is reachable.', 504, true);
+    }
+    throw new ApiError(
+      'Unable to reach the TurboFetch backend. Verify network connectivity, VITE_API_BASE_URL, and backend CORS configuration.',
+      0,
+      true
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const apiClient = {

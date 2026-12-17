@@ -95,7 +95,7 @@ export async function dispatchToLocalPythonEngine(
   } catch {
     return {
       ok: false,
-      error: 'Local Python engine (127.0.0.1:47820) is not running. Start turbofetch_core.ipc_server or queue for a paired device.',
+      error: `Local Python engine (${baseUrl}) is unreachable on this device. Start turbofetch_core.ipc_server locally or queue for a paired device.`,
     };
   }
 }

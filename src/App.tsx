@@ -22,7 +22,8 @@ import {
   type CapturedLinkOffer,
 } from './components/common/ClipboardCaptureBanner';
 import { classifySmartLink } from './utils/smartLinkDetector';
-import { apiClient } from './services/apiClient';
+import { apiClient, getControlPlaneToken } from './services/apiClient';
+import { buildWebSocketUrl, runtimeEnv } from './config/env';
 import {
   abortBrowserTransfer,
   checkLocalPythonEngine,
@@ -48,8 +49,35 @@ import type {
   ThemeMode,
 } from './types/turbofetch';
 
+const SCREEN_PATHS: Record<ScreenId, string> = {
+  dashboard: '/',
+  'new-download': '/new-download',
+  'active-downloads': '/active-downloads',
+  'download-queue': '/download-queue',
+  'completed-downloads': '/completed-downloads',
+  'download-history': '/download-history',
+  'download-analytics': '/download-analytics',
+  'download-profiles': '/download-profiles',
+  'connection-settings': '/connection-settings',
+  'bandwidth-control': '/bandwidth-control',
+  'file-organization': '/file-organization',
+  'device-management': '/device-management',
+  'application-settings': '/application-settings',
+  about: '/about',
+};
+
+function resolveScreenFromPath(pathname: string): ScreenId {
+  const clean = pathname.replace(/\/+$/, '') || '/';
+  const match = (Object.entries(SCREEN_PATHS) as Array<[ScreenId, string]>).find(
+    ([, route]) => route === clean
+  );
+  return match ? match[0] : 'dashboard';
+}
+
 export default function App() {
-  const [activeScreen, setActiveScreen] = useState<ScreenId>('dashboard');
+  const [activeScreen, setActiveScreen] = useState<ScreenId>(() =>
+    resolveScreenFromPath(window.location.pathname)
+  );
   const [prefillUrl, setPrefillUrl] = useState('');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
@@ -125,6 +153,23 @@ export default function App() {
     }
   }, []);
 
+  const navigateToScreen = useCallback((screen: ScreenId) => {
+    setActiveScreen(screen);
+    const targetPath = SCREEN_PATHS[screen] || '/';
+    const currentClean = window.location.pathname.replace(/\/+$/, '') || '/';
+    if (currentClean !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActiveScreen(resolveScreenFromPath(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   useEffect(() => {
     setLoading(true);
     void refreshData();
@@ -146,20 +191,43 @@ export default function App() {
   }, [settings?.local_engine_url]);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    if (runtimeEnv.configError) {
+      setWsConnected(false);
+      return;
+    }
+    const wsUrl = buildWebSocketUrl(getControlPlaneToken());
+    if (!wsUrl) {
+      setWsConnected(false);
+      return;
+    }
+
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let unmounted = false;
+    let attempt = 0;
 
     const connect = () => {
       if (unmounted) return;
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => setWsConnected(true);
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setWsConnected(false);
+        return;
+      }
+
+      ws.onopen = () => {
+        attempt = 0;
+        setWsConnected(true);
+      };
+      ws.onerror = () => {
+        setWsConnected(false);
+      };
       ws.onclose = () => {
         setWsConnected(false);
         if (!unmounted) {
-          reconnectTimer = setTimeout(connect, 3000);
+          const delayMs = Math.min(30000, 3000 * Math.pow(2, attempt));
+          attempt += 1;
+          reconnectTimer = setTimeout(connect, delayMs);
         }
       };
       ws.onmessage = () => {
@@ -482,12 +550,12 @@ export default function App() {
     }
 
     await refreshData();
-    setActiveScreen(target === 'device_queue' ? 'download-queue' : 'active-downloads');
+    navigateToScreen(target === 'device_queue' ? 'download-queue' : 'active-downloads');
   };
 
   const handleConfigureUrl = (rawUrl: string) => {
     setPrefillUrl(rawUrl.trim());
-    setActiveScreen('new-download');
+    navigateToScreen('new-download');
   };
 
   const handleJobAction = async (
@@ -557,7 +625,7 @@ export default function App() {
       allow_duplicate: true,
     });
     await refreshData();
-    setActiveScreen('download-queue');
+    navigateToScreen('download-queue');
   };
 
   const handleClearHistory = async () => {
@@ -578,7 +646,7 @@ export default function App() {
       <div className="min-h-screen bg-[var(--tf-bg-secondary)] text-[var(--tf-text)] flex">
         <Sidebar
           activeScreen={activeScreen}
-          onSelectScreen={setActiveScreen}
+          onSelectScreen={navigateToScreen}
           activeCount={activeCount}
           queueCount={queueCount}
           completedCount={completedCount}
@@ -599,7 +667,7 @@ export default function App() {
             onChangeProfile={handleProfileChange}
             onOpenNewDownload={() => {
               setPrefillUrl('');
-              setActiveScreen('new-download');
+              navigateToScreen('new-download');
             }}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
           />
@@ -648,8 +716,18 @@ export default function App() {
             )}
 
             {!loading && loadError && (
-              <div className="p-5 rounded-xl bg-[var(--tf-error-soft)] border border-red-300 dark:border-red-500/40 text-sm text-red-700 dark:text-red-200">
-                {loadError}
+              <div className="p-5 rounded-xl bg-[var(--tf-error-soft)] border border-red-300 dark:border-red-500/40 text-sm text-red-700 dark:text-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <span>{loadError}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    void refreshData();
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-[var(--tf-surface)] border border-[var(--tf-border)] text-xs font-medium text-[var(--tf-text)] hover:bg-[var(--tf-surface-hover)] shrink-0"
+                >
+                  Retry Connection
+                </button>
               </div>
             )}
 
@@ -663,7 +741,7 @@ export default function App() {
                     activeProfile={activeProfile}
                     localEngineReachable={localEngineHealth.reachable}
                     telemetry={telemetry}
-                    onNavigate={setActiveScreen}
+                    onNavigate={navigateToScreen}
                     onJobAction={handleJobAction}
                     onQuickAddUrl={handleQuickAddUrl}
                     onConfigureUrl={handleConfigureUrl}
@@ -682,7 +760,7 @@ export default function App() {
                       setPrefillUrl('');
                       void refreshData();
                     }}
-                    onNavigate={setActiveScreen}
+                    onNavigate={navigateToScreen}
                   />
                 )}
 
@@ -697,7 +775,7 @@ export default function App() {
                     onJobAction={handleJobAction}
                     onDeleteJob={handleDeleteJob}
                     onRefresh={() => void refreshData()}
-                    onNavigate={setActiveScreen}
+                    onNavigate={navigateToScreen}
                   />
                 )}
 
@@ -709,7 +787,7 @@ export default function App() {
                     onJobAction={handleJobAction}
                     onDeleteJob={handleDeleteJob}
                     onRefresh={() => void refreshData()}
-                    onNavigate={setActiveScreen}
+                    onNavigate={navigateToScreen}
                   />
                 )}
 
@@ -800,7 +878,7 @@ export default function App() {
             activeScreen={activeScreen}
             activeCount={activeCount}
             queueCount={queueCount}
-            onSelectScreen={setActiveScreen}
+            onSelectScreen={navigateToScreen}
           />
         </div>
       </div>
