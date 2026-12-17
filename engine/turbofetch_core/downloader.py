@@ -122,6 +122,87 @@ class TurboFetchEngine:
         self._chunk_locks: dict[tuple[str, int], asyncio.Lock] = {}
         self._cancel_flags: set[str] = set()
         self._file_lock = asyncio.Lock()
+        self._session_locks: dict[str, asyncio.Lock] = {}
+
+    @staticmethod
+    def _build_session(timeout_seconds: int, total_timeout: Optional[int] = None) -> "aiohttp.ClientSession":
+        connector = aiohttp.TCPConnector(
+            limit=128,
+            limit_per_host=64,
+            ttl_dns_cache=15,
+            enable_cleanup_closed=True,
+        )
+        timeout = aiohttp.ClientTimeout(
+            total=total_timeout,
+            sock_connect=max(5, min(timeout_seconds, 15)),
+            sock_read=max(timeout_seconds, 25),
+        )
+        return aiohttp.ClientSession(connector=connector, timeout=timeout)
+
+    @staticmethod
+    def _is_network_switch_error(exc: Exception) -> bool:
+        if aiohttp is not None and isinstance(
+            exc,
+            (
+                aiohttp.ClientConnectorError,
+                aiohttp.ServerDisconnectedError,
+                aiohttp.ClientPayloadError,
+                aiohttp.ClientOSError,
+            ),
+        ):
+            return True
+        return isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError))
+
+    @staticmethod
+    def _parse_total_from_content_range(header_value: Optional[str]) -> Optional[int]:
+        if not header_value:
+            return None
+        match = re.match(r"^bytes\s+\d+-\d+/(\d+|\*)$", header_value.strip(), re.IGNORECASE)
+        if not match or match.group(1) == "*":
+            return None
+        return int(match.group(1))
+
+    async def _wait_for_network_recovery(
+        self,
+        job: DownloadJob,
+        chunk: ChunkRecord,
+        pause_event: asyncio.Event,
+        max_wait_seconds: float = 120.0,
+    ) -> bool:
+        """
+        Wait cleanly through Wi-Fi <-> Cellular / VPN switches until the origin host
+        resolves and accepts TCP again, without wasting retry counts while offline.
+        """
+        parsed = urlparse(job.url)
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        deadline = time.monotonic() + max_wait_seconds
+        delay = 1.5
+
+        while time.monotonic() < deadline:
+            await pause_event.wait()
+            if job.id in self._cancel_flags:
+                return False
+            try:
+                _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=4.0)
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+                return True
+            except Exception:
+                chunk.status = ChunkStatus.RETRYING
+                chunk.last_error = "Network switch or offline interruption detected; waiting to resume..."
+                job.health_status = "network_waiting"
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
+                self.state.upsert_job(job)
+                self._emit(job, [chunk.last_error])
+                await asyncio.sleep(delay)
+                delay = min(5.0, delay + 0.75)
+
+        return False
 
     def set_max_concurrent_downloads(self, limit: int) -> None:
         self.max_concurrent_downloads = max(1, min(12, limit))
@@ -146,37 +227,76 @@ class TurboFetchEngine:
 
         safe_url = validate_public_http_url(url)
 
-        timeout = aiohttp.ClientTimeout(total=timeout_seconds, connect=min(timeout_seconds, 10))
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.head(safe_url, allow_redirects=True) as resp:
-                validate_public_http_url(str(resp.url))
-                accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
-                raw_len = resp.headers.get("Content-Length")
-                content_length = int(raw_len) if raw_len and raw_len.isdigit() else None
-                content_type = resp.headers.get("Content-Type", "application/octet-stream")
-                etag = resp.headers.get("ETag")
-                last_mod = resp.headers.get("Last-Modified")
-                disp = resp.headers.get("Content-Disposition", "")
-                filename = self._extract_filename(disp, str(resp.url))
+        async with self._build_session(timeout_seconds, total_timeout=timeout_seconds) as session:
+            accept_ranges = False
+            content_length: Optional[int] = None
+            content_type = "application/octet-stream"
+            etag: Optional[str] = None
+            last_mod: Optional[str] = None
+            disp = ""
+            final_url = safe_url
+            http_status: Optional[int] = None
+            needs_range_probe = False
 
-                lower_url = str(resp.url).lower()
-                is_hls = ".m3u8" in lower_url or "mpegurl" in content_type.lower()
-                is_dash = ".mpd" in lower_url or "dash+xml" in content_type.lower()
+            try:
+                async with session.head(safe_url, allow_redirects=True) as resp:
+                    validate_public_http_url(str(resp.url))
+                    final_url = str(resp.url)
+                    http_status = resp.status
+                    if resp.status in (403, 405, 501):
+                        needs_range_probe = True
+                    else:
+                        accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
+                        raw_len = resp.headers.get("Content-Length")
+                        content_length = int(raw_len) if raw_len and raw_len.isdigit() else None
+                        content_type = resp.headers.get("Content-Type", content_type)
+                        etag = resp.headers.get("ETag")
+                        last_mod = resp.headers.get("Last-Modified")
+                        disp = resp.headers.get("Content-Disposition", "")
+                        if not accept_ranges or content_length is None:
+                            needs_range_probe = True
+            except aiohttp.ClientError:
+                needs_range_probe = True
 
-                return ServerCapabilities(
-                    supports_ranges=accept_ranges and content_length is not None and content_length > 0,
+            if needs_range_probe:
+                async with session.get(safe_url, headers={"Range": "bytes=0-0"}, allow_redirects=True) as resp:
+                    validate_public_http_url(str(resp.url))
+                    final_url = str(resp.url)
+                    http_status = resp.status
+                    content_type = resp.headers.get("Content-Type", content_type)
+                    etag = resp.headers.get("ETag") or etag
+                    last_mod = resp.headers.get("Last-Modified") or last_mod
+                    disp = resp.headers.get("Content-Disposition", disp)
+                    if resp.status == 206:
+                        accept_ranges = True
+                        parsed_total = self._parse_total_from_content_range(resp.headers.get("Content-Range"))
+                        if parsed_total is not None:
+                            content_length = parsed_total
+                    elif resp.status == 200:
+                        raw_len = resp.headers.get("Content-Length")
+                        if raw_len and raw_len.isdigit():
+                            content_length = int(raw_len)
+                        accept_ranges = resp.headers.get("Accept-Ranges", "").lower() == "bytes"
+
+            filename = self._extract_filename(disp, final_url)
+            lower_url = final_url.lower()
+            is_hls = ".m3u8" in lower_url or "mpegurl" in content_type.lower()
+            is_dash = ".mpd" in lower_url or "dash+xml" in content_type.lower()
+
+            return ServerCapabilities(
+                supports_ranges=accept_ranges and content_length is not None and content_length > 0,
+                content_length=content_length,
+                fingerprint=ResourceFingerprint(
+                    etag=etag,
+                    last_modified=last_mod,
                     content_length=content_length,
-                    fingerprint=ResourceFingerprint(
-                        etag=etag,
-                        last_modified=last_mod,
-                        content_length=content_length,
-                    ),
-                    content_type=content_type,
-                    suggested_filename=filename,
-                    http_status=resp.status,
-                    is_hls=is_hls,
-                    is_dash=is_dash,
-                )
+                ),
+                content_type=content_type,
+                suggested_filename=filename,
+                http_status=http_status,
+                is_hls=is_hls,
+                is_dash=is_dash,
+            )
 
     @staticmethod
     def _extract_filename(content_disposition: str, url: str) -> str:
@@ -417,9 +537,13 @@ class TurboFetchEngine:
             target_path = resolve_confined_path(job.destination_dir, job.filename)
             part_path = target_path.with_suffix(target_path.suffix + ".turbofetch.part")
 
-            if job.total_bytes and job.total_bytes > 0 and not part_path.exists():
-                with part_path.open("wb") as fh:
-                    fh.truncate(job.total_bytes)
+            if job.total_bytes and job.total_bytes > 0:
+                if not part_path.exists():
+                    with part_path.open("wb") as fh:
+                        fh.truncate(job.total_bytes)
+                elif part_path.stat().st_size != job.total_bytes:
+                    with part_path.open("r+b") as fh:
+                        fh.truncate(job.total_bytes)
 
             plan = controller.resolve_initial_plan(
                 supports_ranges=caps.supports_ranges,
@@ -452,20 +576,24 @@ class TurboFetchEngine:
             job.status = DownloadStatus.DOWNLOADING
             self.state.upsert_job(job)
 
-            timeout = aiohttp.ClientTimeout(
-                total=None,
-                sock_connect=job.connection_timeout_seconds,
-                sock_read=max(job.connection_timeout_seconds, 20),
-            )
-            async with aiohttp.ClientSession(timeout=timeout) as session:
+            self._session_locks[job.id] = asyncio.Lock()
+            session_box = [self._build_session(job.connection_timeout_seconds)]
+            part_fh = part_path.open("r+b" if part_path.exists() else "w+b")
+            try:
                 pending = [c for c in job.chunks if c.status != ChunkStatus.COMPLETED]
                 workers = [
                     asyncio.create_task(
-                        self._download_chunk_guarded(session, job, chunk, part_path, controller, tracker)
+                        self._download_chunk_guarded(session_box, job, chunk, part_fh, controller, tracker)
                     )
                     for chunk in pending
                 ]
                 await asyncio.gather(*workers)
+                part_fh.flush()
+                os.fsync(part_fh.fileno())
+            finally:
+                part_fh.close()
+                await session_box[0].close()
+                self._session_locks.pop(job.id, None)
 
             if job.id in self._cancel_flags:
                 return
@@ -484,6 +612,7 @@ class TurboFetchEngine:
                 job.total_bytes,
                 job.expected_sha256,
                 job.supports_ranges,
+                job.content_type,
             )
             job.verification_duration_seconds = tracker.mark_verifying_end()
             job.verification_status = report.verification_status
@@ -512,12 +641,22 @@ class TurboFetchEngine:
             await self._release_job_slot(job.id)
             self._controllers.pop(job.id, None)
 
+    async def _refresh_session(self, session_box: list["aiohttp.ClientSession"], job: DownloadJob) -> "aiohttp.ClientSession":
+        lock = self._session_locks.setdefault(job.id, asyncio.Lock())
+        async with lock:
+            old_session = session_box[0]
+            new_session = self._build_session(job.connection_timeout_seconds)
+            session_box[0] = new_session
+            if old_session is not None and not old_session.closed:
+                asyncio.create_task(old_session.close())
+            return new_session
+
     async def _download_chunk_guarded(
         self,
-        session: "aiohttp.ClientSession",
+        session_box: list["aiohttp.ClientSession"],
         job: DownloadJob,
         chunk: ChunkRecord,
-        part_path: Path,
+        part_fh: Any,
         controller: AdaptiveConnectionController,
         tracker: SpeedTelemetryTracker,
     ) -> None:
@@ -531,179 +670,239 @@ class TurboFetchEngine:
                     await slot_cond.wait()
                 job.active_connections += 1
             try:
-                await self._download_chunk(session, job, chunk, part_path, controller, tracker)
+                await self._download_chunk(session_box, job, chunk, part_fh, controller, tracker)
             finally:
                 async with slot_cond:
                     job.active_connections = max(0, job.active_connections - 1)
                     slot_cond.notify_all()
 
+    async def _write_at_offset(self, part_fh: Any, write_offset: int, payload: bytes) -> None:
+        if hasattr(os, "pwrite"):
+            await asyncio.to_thread(os.pwrite, part_fh.fileno(), payload, write_offset)
+            return
+        async with self._file_lock:
+            part_fh.seek(write_offset)
+            part_fh.write(payload)
+
     async def _download_chunk(
         self,
-        session: "aiohttp.ClientSession",
+        session_box: list["aiohttp.ClientSession"],
         job: DownloadJob,
         chunk: ChunkRecord,
-        part_path: Path,
+        part_fh: Any,
         controller: AdaptiveConnectionController,
         tracker: SpeedTelemetryTracker,
     ) -> None:
         pause_event = self._pause_events[job.id]
         max_attempts = max(1, job.max_retries + 1)
         chunk.connection_id = f"conn-{chunk.chunk_index + 1:02d}"
+        attempt = 0
+        network_recoveries = 0
 
-        for attempt in range(max_attempts):
-            await pause_event.wait()
-            if job.id in self._cancel_flags:
-                chunk.status = ChunkStatus.CANCELLED
-                self.state.record_chunk_progress(job.id, chunk)
-                self._emit_chunk(job.id, chunk)
-                return
-
-            if job.supports_ranges and chunk.downloaded_bytes >= chunk.total_bytes and chunk.total_bytes > 0:
-                chunk.status = ChunkStatus.COMPLETED
-                chunk.current_speed_bps = 0.0
-                self.state.record_chunk_progress(job.id, chunk)
-                self._emit_chunk(job.id, chunk)
-                return
-
-            chunk.status = ChunkStatus.CONNECTING
-            chunk.last_activity_at = time.time()
-            self.state.record_chunk_progress(job.id, chunk)
-            self._emit_chunk(job.id, chunk)
-
-            headers: dict[str, str] = {}
-            if job.supports_ranges and job.total_bytes:
-                headers["Range"] = f"bytes={chunk.remaining_start_byte}-{chunk.end_byte}"
-            elif chunk.downloaded_bytes > 0:
-                # Non-range stream retry restarts from byte 0; never double-count failed attempt bytes
-                chunk.downloaded_bytes = 0
-                job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
-                self.state.record_chunk_progress(job.id, chunk)
-
-            try:
-                async with session.get(job.url, headers=headers) as resp:
-                    chunk.http_status = resp.status
-                    job.http_status = resp.status
-
-                    if resp.status in (429, 503):
-                        job.health_status = "throttled"
-                        chunk.status = ChunkStatus.RETRYING
-                        chunk.retry_count += 1
-                        chunk.last_error = f"HTTP {resp.status} rate limit"
-                        retry_after_raw = resp.headers.get("Retry-After")
-                        retry_after = float(retry_after_raw) if retry_after_raw and retry_after_raw.isdigit() else None
-                        recommended, delay = controller.evaluate_telemetry(
-                            TelemetrySample(
-                                timestamp=asyncio.get_running_loop().time(),
-                                total_throughput_bps=job.speed_bps,
-                                active_connections=max(1, job.active_connections),
-                                avg_rtt_ms=100.0,
-                                rate_limited_429=(resp.status == 429),
-                                service_unavailable_503=(resp.status == 503),
-                                retry_after_seconds=retry_after,
-                            ),
-                            job.supports_ranges,
-                            job.total_bytes,
-                        )
-                        job.effective_chunks = recommended
-                        if controller.last_constraint_notice:
-                            job.constraint_notice = controller.last_constraint_notice
-                        self.state.record_chunk_progress(job.id, chunk)
-                        self._emit_chunk(job.id, chunk)
-                        self.state.upsert_job(job)
-                        await asyncio.sleep(delay)
-                        continue
-
-                    if job.supports_ranges:
-                        if resp.status != 206:
-                            raise RuntimeError(f"Expected 206 Partial Content, got HTTP {resp.status}")
-                        if not controller.validate_content_range(
-                            resp.headers.get("Content-Range"),
-                            chunk.remaining_start_byte,
-                            chunk.end_byte,
-                            job.total_bytes,
-                        ):
-                            raise RuntimeError("Server Content-Range validation failed; aborting unsafe chunk write")
-                    elif resp.status not in (200, 206):
-                        raise RuntimeError(f"HTTP error {resp.status}")
-
-                    chunk.status = ChunkStatus.DOWNLOADING
-                    job.health_status = "healthy" if job.supports_ranges else "single_stream"
-                    write_offset = chunk.remaining_start_byte
-                    window_start = time.monotonic()
-                    window_bytes = 0
-
-                    async for block in resp.content.iter_chunked(65536):
-                        await pause_event.wait()
-                        if job.id in self._cancel_flags:
-                            chunk.status = ChunkStatus.CANCELLED
-                            self.state.record_chunk_progress(job.id, chunk)
-                            self._emit_chunk(job.id, chunk)
-                            return
-
-                        if job.speed_limit_bps and job.speed_limit_bps > 0:
-                            per_worker_bps = max(8192, job.speed_limit_bps // max(1, job.active_connections))
-                            await asyncio.sleep(len(block) / per_worker_bps)
-
-                        payload = block
-                        if job.supports_ranges and job.total_bytes:
-                            remaining_for_chunk = max(0, (chunk.end_byte - write_offset) + 1)
-                            if remaining_for_chunk == 0:
-                                break
-                            if len(payload) > remaining_for_chunk:
-                                payload = payload[:remaining_for_chunk]
-
-                        async with self._file_lock:
-                            with part_path.open("r+b" if part_path.exists() else "wb") as fh:
-                                fh.seek(write_offset)
-                                fh.write(payload)
-                        write_offset += len(payload)
-                        chunk.downloaded_bytes += len(payload)
-                        job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
-                        tracker.record_bytes(len(payload))
-
-                        window_bytes += len(payload)
-                        now_mono = time.monotonic()
-                        if now_mono - window_start >= 0.25:
-                            chunk.current_speed_bps = window_bytes / (now_mono - window_start)
-                            chunk.last_activity_at = time.time()
-                            window_start = now_mono
-                            window_bytes = 0
-                            self.state.record_chunk_progress(job.id, chunk)
-                            self._emit_chunk(job.id, chunk)
-                            self._emit(job)
-
-                    # Verify exact byte count for ranged chunks before marking COMPLETED
-                    if job.supports_ranges and chunk.downloaded_bytes != chunk.total_bytes:
-                        raise RuntimeError(
-                            f"Chunk {chunk.chunk_index} ended prematurely ({chunk.downloaded_bytes}/{chunk.total_bytes} bytes)"
-                        )
-
-                    chunk.status = ChunkStatus.COMPLETED
-                    chunk.current_speed_bps = 0.0
-                    chunk.last_error = None
-                    chunk.last_activity_at = time.time()
+        try:
+            while attempt < max_attempts:
+                await pause_event.wait()
+                if job.id in self._cancel_flags:
+                    chunk.status = ChunkStatus.CANCELLED
                     self.state.record_chunk_progress(job.id, chunk)
                     self._emit_chunk(job.id, chunk)
-                    self._emit(job)
                     return
 
-            except Exception as exc:
-                chunk.retry_count += 1
-                chunk.last_error = str(exc)
-                chunk.current_speed_bps = 0.0
-                chunk.last_activity_at = time.time()
-                job.retry_count += 1
+                if job.supports_ranges and chunk.downloaded_bytes >= chunk.total_bytes and chunk.total_bytes > 0:
+                    chunk.status = ChunkStatus.COMPLETED
+                    chunk.current_speed_bps = 0.0
+                    self.state.record_chunk_progress(job.id, chunk)
+                    self._emit_chunk(job.id, chunk)
+                    return
 
-                if attempt >= max_attempts - 1:
-                    chunk.status = ChunkStatus.FAILED
+                chunk.status = ChunkStatus.CONNECTING
+                chunk.last_activity_at = time.time()
+                self.state.record_chunk_progress(job.id, chunk)
+                self._emit_chunk(job.id, chunk)
+
+                headers: dict[str, str] = {}
+                if job.supports_ranges and job.total_bytes:
+                    headers["Range"] = f"bytes={chunk.remaining_start_byte}-{chunk.end_byte}"
+                    validator = job.etag or job.last_modified
+                    if validator and chunk.downloaded_bytes > 0:
+                        headers["If-Range"] = validator
+                elif chunk.downloaded_bytes > 0:
+                    # Non-range stream retry restarts from byte 0; never double-count failed attempt bytes
+                    chunk.downloaded_bytes = 0
+                    job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
+                    self.state.record_chunk_progress(job.id, chunk)
+
+                try:
+                    session = session_box[0]
+                    req_started = time.monotonic()
+                    async with session.get(job.url, headers=headers, allow_redirects=True) as resp:
+                        validate_public_http_url(str(resp.url))
+                        rtt_ms = max(1.0, (time.monotonic() - req_started) * 1000.0)
+                        chunk.http_status = resp.status
+                        job.http_status = resp.status
+
+                        if resp.status in (429, 503):
+                            job.health_status = "throttled"
+                            chunk.status = ChunkStatus.RETRYING
+                            chunk.retry_count += 1
+                            chunk.last_error = f"HTTP {resp.status} rate limit"
+                            retry_after_raw = resp.headers.get("Retry-After")
+                            retry_after = float(retry_after_raw) if retry_after_raw and retry_after_raw.isdigit() else None
+                            recommended, delay = controller.evaluate_telemetry(
+                                TelemetrySample(
+                                    timestamp=asyncio.get_running_loop().time(),
+                                    total_throughput_bps=job.speed_bps,
+                                    active_connections=max(1, job.active_connections),
+                                    avg_rtt_ms=rtt_ms,
+                                    rate_limited_429=(resp.status == 429),
+                                    service_unavailable_503=(resp.status == 503),
+                                    retry_after_seconds=retry_after,
+                                ),
+                                job.supports_ranges,
+                                job.total_bytes,
+                            )
+                            job.effective_chunks = recommended
+                            if controller.last_constraint_notice:
+                                job.constraint_notice = controller.last_constraint_notice
+                            self.state.record_chunk_progress(job.id, chunk)
+                            self._emit_chunk(job.id, chunk)
+                            self.state.upsert_job(job)
+                            attempt += 1
+                            await asyncio.sleep(delay)
+                            continue
+
+                        if job.supports_ranges:
+                            if resp.status == 200 and headers.get("If-Range"):
+                                raise RuntimeError(
+                                    "Remote file fingerprint changed during resume; restart transfer to prevent file corruption"
+                                )
+                            if resp.status != 206:
+                                raise RuntimeError(f"Expected 206 Partial Content, got HTTP {resp.status}")
+                            if not controller.validate_content_range(
+                                resp.headers.get("Content-Range"),
+                                chunk.remaining_start_byte,
+                                chunk.end_byte,
+                                job.total_bytes,
+                            ):
+                                raise RuntimeError("Server Content-Range validation failed; aborting unsafe chunk write")
+                        elif resp.status not in (200, 206):
+                            raise RuntimeError(f"HTTP error {resp.status}")
+
+                        resp_ct = (resp.headers.get("Content-Type") or "").lower()
+                        ext = Path(job.filename).suffix.lower()
+                        if "text/html" in resp_ct and ext not in {".html", ".htm"}:
+                            raise RuntimeError(
+                                f"Origin returned HTML error/login page ({resp_ct}) instead of {job.filename}"
+                            )
+
+                        chunk.status = ChunkStatus.DOWNLOADING
+                        job.health_status = "healthy" if job.supports_ranges else "single_stream"
+                        write_offset = chunk.remaining_start_byte
+                        window_start = time.monotonic()
+                        window_bytes = 0
+
+                        async for block in resp.content.iter_chunked(262144):
+                            await pause_event.wait()
+                            if job.id in self._cancel_flags:
+                                chunk.status = ChunkStatus.CANCELLED
+                                self.state.record_chunk_progress(job.id, chunk)
+                                self._emit_chunk(job.id, chunk)
+                                return
+
+                            if job.speed_limit_bps and job.speed_limit_bps > 0:
+                                per_worker_bps = max(8192, job.speed_limit_bps // max(1, job.active_connections))
+                                await asyncio.sleep(len(block) / per_worker_bps)
+
+                            payload = block
+                            if job.supports_ranges and job.total_bytes:
+                                remaining_for_chunk = max(0, (chunk.end_byte - write_offset) + 1)
+                                if remaining_for_chunk == 0:
+                                    break
+                                if len(payload) > remaining_for_chunk:
+                                    payload = payload[:remaining_for_chunk]
+
+                            await self._write_at_offset(part_fh, write_offset, payload)
+                            write_offset += len(payload)
+                            chunk.downloaded_bytes += len(payload)
+                            job.downloaded_bytes = sum(c.downloaded_bytes for c in job.chunks)
+                            tracker.record_bytes(len(payload))
+
+                            window_bytes += len(payload)
+                            now_mono = time.monotonic()
+                            if now_mono - window_start >= 0.25:
+                                chunk.current_speed_bps = window_bytes / (now_mono - window_start)
+                                chunk.last_activity_at = time.time()
+                                window_start = now_mono
+                                window_bytes = 0
+                                if job.auto_adjust_connections and job.chunk_mode == ChunkMode.AUTOMATIC:
+                                    recommended, _ = controller.evaluate_telemetry(
+                                        TelemetrySample(
+                                            timestamp=asyncio.get_running_loop().time(),
+                                            total_throughput_bps=job.speed_bps,
+                                            active_connections=max(1, job.active_connections),
+                                            avg_rtt_ms=rtt_ms,
+                                        ),
+                                        job.supports_ranges,
+                                        job.total_bytes,
+                                    )
+                                    if recommended != job.effective_chunks:
+                                        job.effective_chunks = recommended
+                                        slot_cond = self._slot_conditions.get(job.id)
+                                        if slot_cond:
+                                            async with slot_cond:
+                                                slot_cond.notify_all()
+                                self.state.record_chunk_progress(job.id, chunk)
+                                self._emit_chunk(job.id, chunk)
+                                self._emit(job)
+
+                        # Verify exact byte count for ranged chunks before marking COMPLETED
+                        if job.supports_ranges and chunk.downloaded_bytes != chunk.total_bytes:
+                            raise RuntimeError(
+                                f"Chunk {chunk.chunk_index} ended prematurely ({chunk.downloaded_bytes}/{chunk.total_bytes} bytes)"
+                            )
+
+                        chunk.status = ChunkStatus.COMPLETED
+                        chunk.current_speed_bps = 0.0
+                        chunk.last_error = None
+                        chunk.last_activity_at = time.time()
+                        self.state.record_chunk_progress(job.id, chunk)
+                        self._emit_chunk(job.id, chunk)
+                        self._emit(job)
+                        return
+
+                except Exception as exc:
+                    is_net_switch = self._is_network_switch_error(exc)
+                    chunk.retry_count += 1
+                    chunk.last_error = str(exc)
+                    chunk.current_speed_bps = 0.0
+                    chunk.last_activity_at = time.time()
+                    job.retry_count += 1
+
+                    if is_net_switch and network_recoveries < 6:
+                        network_recoveries += 1
+                        recovered = await self._wait_for_network_recovery(job, chunk, pause_event)
+                        if recovered:
+                            await self._refresh_session(session_box, job)
+                            chunk.last_error = "Network restored; continuing download from saved byte offset"
+                            job.health_status = "healthy"
+                            self.state.record_chunk_progress(job.id, chunk)
+                            self._emit_chunk(job.id, chunk)
+                            continue
+
+                    attempt += 1
+                    if attempt >= max_attempts:
+                        chunk.status = ChunkStatus.FAILED
+                        self.state.record_chunk_progress(job.id, chunk)
+                        self._emit_chunk(job.id, chunk)
+                        self._emit(job, [str(exc)])
+                        raise
+
+                    chunk.status = ChunkStatus.RETRYING
+                    job.health_status = "retrying"
                     self.state.record_chunk_progress(job.id, chunk)
                     self._emit_chunk(job.id, chunk)
                     self._emit(job, [str(exc)])
-                    raise
-
-                chunk.status = ChunkStatus.RETRYING
-                job.health_status = "retrying"
-                self.state.record_chunk_progress(job.id, chunk)
-                self._emit_chunk(job.id, chunk)
-                self._emit(job, [str(exc)])
-                await asyncio.sleep(min(0.5 * (2 ** attempt), 16.0))
+                    await asyncio.sleep(min(0.5 * (2 ** (attempt - 1)), 16.0))
+        finally:
+            self.state.record_chunk_progress(job.id, chunk)
+            self.state.upsert_job(job)

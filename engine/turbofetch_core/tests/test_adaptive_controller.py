@@ -259,6 +259,92 @@ class TestAdaptiveControllerAndMonitoring(unittest.TestCase):
         self.assertLessEqual(capped, reduced)
         self.assertIn("CPU/memory", ctrl.last_constraint_notice or "")
 
+    def test_video_and_container_integrity_catches_corrupt_or_html_files(self) -> None:
+        import struct
+
+        def make_atom(name: bytes, payload: bytes) -> bytes:
+            return struct.pack(">I4s", 8 + len(payload), name) + payload
+
+        valid_mp4 = (
+            make_atom(b"ftyp", b"isom\x00\x00\x02\x00isommp41")
+            + make_atom(b"mdat", b"\x00\x11\x22\x33" * 32)
+            + make_atom(b"moov", b"mvhd_index_bytes")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Valid MP4 passes
+            part_ok = Path(tmp) / "clip.mp4.turbofetch.part"
+            target_ok = Path(tmp) / "clip.mp4"
+            part_ok.write_bytes(valid_mp4)
+            ok_chunks = [
+                ChunkRecord(
+                    chunk_index=0,
+                    start_byte=0,
+                    end_byte=len(valid_mp4) - 1,
+                    downloaded_bytes=len(valid_mp4),
+                    status=ChunkStatus.COMPLETED,
+                )
+            ]
+            rep_ok = verify_and_finalize_file(
+                part_ok,
+                target_ok,
+                ok_chunks,
+                len(valid_mp4),
+                expected_content_type="video/mp4",
+            )
+            self.assertTrue(rep_ok.ok)
+            self.assertTrue(target_ok.exists())
+
+            # 2. Truncated MP4 missing moov atom fails media integrity
+            truncated_mp4 = valid_mp4[:-24]
+            part_bad = Path(tmp) / "broken.mp4.turbofetch.part"
+            target_bad = Path(tmp) / "broken.mp4"
+            part_bad.write_bytes(truncated_mp4)
+            bad_chunks = [
+                ChunkRecord(
+                    chunk_index=0,
+                    start_byte=0,
+                    end_byte=len(truncated_mp4) - 1,
+                    downloaded_bytes=len(truncated_mp4),
+                    status=ChunkStatus.COMPLETED,
+                )
+            ]
+            rep_bad = verify_and_finalize_file(
+                part_bad,
+                target_bad,
+                bad_chunks,
+                len(truncated_mp4),
+                expected_content_type="video/mp4",
+            )
+            self.assertFalse(rep_bad.ok)
+            self.assertEqual(rep_bad.verification_status, "failed_media_integrity")
+            self.assertFalse(target_bad.exists())
+
+            # 3. HTML error page disguised as MP4 fails media integrity
+            html_payload = b"<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"
+            part_html = Path(tmp) / "spoof.mp4.turbofetch.part"
+            target_html = Path(tmp) / "spoof.mp4"
+            part_html.write_bytes(html_payload)
+            html_chunks = [
+                ChunkRecord(
+                    chunk_index=0,
+                    start_byte=0,
+                    end_byte=len(html_payload) - 1,
+                    downloaded_bytes=len(html_payload),
+                    status=ChunkStatus.COMPLETED,
+                )
+            ]
+            rep_html = verify_and_finalize_file(
+                part_html,
+                target_html,
+                html_chunks,
+                len(html_payload),
+                expected_content_type="text/html",
+            )
+            self.assertFalse(rep_html.ok)
+            self.assertEqual(rep_html.verification_status, "failed_media_integrity")
+            self.assertFalse(target_html.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

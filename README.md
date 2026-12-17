@@ -1,0 +1,112 @@
+# TURBOFETCH
+
+**Download Faster. Go Further.**
+
+TURBOFETCH is a cross-platform, high-speed download manager engineered around **direct-to-device transport**—files stream directly from origin servers to your device without ever proxying payloads through the central synchronization server.
+
+---
+
+## Core Architecture
+
+1. **TurboFetch Core (`engine/turbofetch_core/`)**  
+   Asynchronous Python 3 + `aiohttp` + SQLite download engine executing parallel HTTP `Range` requests, offset-locked disk I/O (`os.pwrite` + `os.fsync`), adaptive concurrency control, and container/checksum verification.
+2. **TurboFetch Control Plane & Sync Server (`server/` & `backend/turbofetch_server/`)**  
+   Express + WebSocket control plane (Node.js/SQLite) and FastAPI production server (`backend/turbofetch_server/`) handling operator/device authentication, SSRF-guarded URL inspection, queue synchronization, and live telemetry.
+3. **Web Control Plane & Browser Stream Engine (`src/`)**  
+   React + Tailwind CSS dashboard featuring Light, Dark, and System themes, per-chunk live monitoring, connection controls, and a resumable browser Fetch engine when no local Python daemon is running.
+4. **Desktop & Mobile Clients (`clients/`)**  
+   Flutter Desktop shell (`127.0.0.1:47820` loopback IPC) and Flutter/Kotlin Android `ForegroundService` + `WorkManager` client references.
+
+---
+
+## Key Capabilities
+
+### 1. High-Speed Parallel Chunk Engine
+- **Automatic Mode**:
+  - **Maximum Speed**: Dynamically scales between **4–64 parallel connections** based on RTT, per-connection throughput, server limits (`HTTP 429/503`), and system load.
+  - **Balanced**: Dynamically scales between **4–16 parallel connections** for foreground work or battery efficiency.
+- **Manual Mode**: Full slider, numeric input, and preset control from **1 to 64 connections** plus automatic or manual chunk sizing, retry limits, timeouts, and bandwidth caps.
+- **HEAD + Range `bytes=0-0` Fallback Probe**: Detects byte-range support and exact `Content-Length` even on CDNs that block `HEAD` or omit `Accept-Ranges`.
+- **High-Throughput Disk Writes**: Uses 256 KiB async reads and positional offset writes (`os.pwrite` with persistent file handles) flushed with `os.fsync()` prior to finalization.
+
+### 2. True Resume & Network-Switch Recovery
+- **Persistent Byte-Offset Tracking**: Every chunk persists `start_byte`, `end_byte`, `downloaded_bytes`, status (`PENDING`, `CONNECTING`, `DOWNLOADING`, `RETRYING`, `PAUSED`, `COMPLETED`, `FAILED`, `CANCELLED`), and retry error logs in SQLite.
+- **Network Switch & Interface Recovery**:
+  - Detects socket drops, DNS transitions, and Wi-Fi ↔ Cellular/VPN switches.
+  - Waits cleanly for connectivity recovery without burning HTTP retry counts while offline, then **rebuilds a fresh HTTP session (`TCPConnector` + DNS cache)** so traffic binds to the new network interface immediately.
+  - Browser transfers listen to `online` and `navigator.connection` `change` events and resume mid-stream via `Range: bytes=<offset>-` + `If-Range`.
+- **Safe Resume Validation**: Verifies `ETag` / `Last-Modified` via `If-Range` and validates `HTTP 206 Content-Range` headers before writing any resumed byte so mismatched server files are never spliced together.
+- **Independent Chunk Retry**: Failed chunks can be retried individually without discarding already-completed chunks.
+
+### 3. Guaranteed Playable & Intact Downloads (Media & Container Verification)
+Before promoting a `.turbofetch.part` file to its final destination, the verifier runs strict structural and cryptographic checks so corrupted or incomplete media files never crash players:
+- **Size & Contiguous Coverage**: Confirms exact byte size and gap-free, non-overlapping chunk alignment from byte `0` to `total_bytes - 1`.
+- **HTML Spoof Rejection**: Rejects `text/html` error, login, or CAPTCHA pages returned by origin servers for binary or media extensions (`.mp4`, `.mkv`, `.zip`, `.pdf`, etc.).
+- **Video & Container Integrity**:
+  - **MP4 / M4V / MOV**: Walks ISO BMFF atoms (`ftyp`, `mdat`, `moov`) to confirm valid box sizes, boundary alignment, and complete `moov` playback/seek index.
+  - **MKV / WebM**: Verifies EBML signature (`1A 45 DF A3`).
+  - **AVI / WAV**: Verifies `RIFF` header and declared payload size.
+  - **MPEG-TS / FLV**: Verifies `0x47` sync alignment and `FLV` header.
+  - **ZIP / APK & PDF**: Verifies central directory (`PK\x05\x06`) and `%%EOF` trailers.
+- **SHA-256 Verification**: Computes local SHA-256 on every download and validates against any user-supplied expected SHA-256 digest before finalizing.
+
+### 4. Security Architecture
+- **Operator Passcode Gate & Device Tokens**: `scrypt` passcode hashing, HMAC-SHA256 in-memory session tokens (never persisted in `localStorage`/`sessionStorage`), constant-time Bearer checks, rate limiting, and authenticated `/ws` upgrades.
+- **Loopback IPC Security**: Local Python daemon binds only to `127.0.0.1`, enforces `Authorization: Bearer` tokens, limits payload sizes, and enforces an explicit CORS allowlist (`TURBOFETCH_ALLOWED_ORIGINS`).
+- **SSRF & Path Traversal Prevention**: Blocks loopback, private subnets, cloud metadata (`169.254.169.254`), `.local`/`.internal` hostnames, and embedded URL credentials (including across HTTP redirects), and confines output writes inside the chosen destination directory.
+
+---
+
+## Quick Start
+
+### 1. Web Control Plane & Server
+```bash
+npm install
+npm run dev
+```
+Open the app in your browser and claim your first-run operator passcode (or set `TURBOFETCH_ADMIN_PASSCODE` in environment secrets).
+
+For production builds:
+```bash
+npm run build
+npm run start
+```
+
+### 2. Local Python Engine + IPC Server (Recommended for Multi-Chunk 4–64 Speeds)
+```bash
+python3 -m pip install -r engine/requirements.txt
+export TURBOFETCH_IPC_TOKEN="your-local-ipc-secret"
+PYTHONPATH=engine python3 -m turbofetch_core.ipc_server
+```
+Enter your `TURBOFETCH_IPC_TOKEN` in **Connection Settings** in the web dashboard to dispatch high-speed multi-connection downloads directly to your device.
+
+### 3. FastAPI Central Sync Backend (Optional Standalone Server)
+```bash
+python3 -m pip install -r backend/requirements.txt
+uvicorn turbofetch_server.main:app --host 0.0.0.0 --port 8000 --app-dir backend
+```
+
+---
+
+## Verification & Tests
+
+Run the TypeScript check, production build, and Python core engine unit tests:
+
+```bash
+npm run lint
+npm run build
+PYTHONPATH=engine python3 -m unittest discover -s engine/turbofetch_core/tests -v
+```
+
+Additional documentation is available in [`docs/`](docs/):
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- [`docs/API_DOCUMENTATION.md`](docs/API_DOCUMENTATION.md)
+- [`docs/DATABASE_SCHEMA.sql`](docs/DATABASE_SCHEMA.sql)
+- [`docs/SETUP_AND_ROADMAP.md`](docs/SETUP_AND_ROADMAP.md)
+
+---
+
+## Credits
+
+Created and maintained by **Shajith** (`shajithtt786@gmail.com`).  
+You can attach or update your GitHub profile/repository link inside the app under **About → Link GitHub** or **Application Settings**.

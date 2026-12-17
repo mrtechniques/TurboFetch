@@ -201,6 +201,44 @@ export default function App() {
     };
   }, [authState.authenticated, refreshData]);
 
+  useEffect(() => {
+    if (!authState.authenticated) return;
+
+    const handleNetworkRecovered = () => {
+      if (!navigator.onLine) return;
+      void refreshData();
+      for (const job of jobs) {
+        const isNetInterrupted =
+          job.status === 'failed' &&
+          Boolean(job.error_message) &&
+          /network|fetch|timeout|reset|disconnect|prematurely|offline/i.test(job.error_message || '');
+
+        if (!isNetInterrupted) continue;
+
+        if (
+          job.execution_target === 'local_python_engine' &&
+          localEngineHealth.reachable &&
+          settings?.local_engine_url
+        ) {
+          void controlLocalPythonEngine(settings.local_engine_url, job.id, 'retry-chunks');
+          void apiClient.jobAction(job.id, 'retry');
+        } else if (job.execution_target === 'browser_single_stream') {
+          void apiClient.jobAction(job.id, 'resume').then(() => {
+            void executeBrowserSingleStreamTransfer(job.id, job.url, job.filename, job.expected_sha256);
+          });
+        }
+      }
+    };
+
+    window.addEventListener('online', handleNetworkRecovered);
+    const navConn = (navigator as Navigator & { connection?: EventTarget }).connection;
+    navConn?.addEventListener?.('change', handleNetworkRecovered);
+    return () => {
+      window.removeEventListener('online', handleNetworkRecovered);
+      navConn?.removeEventListener?.('change', handleNetworkRecovered);
+    };
+  }, [authState.authenticated, jobs, localEngineHealth.reachable, settings?.local_engine_url, refreshData]);
+
   const handleToggleCollapse = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
@@ -294,7 +332,7 @@ export default function App() {
   ) => {
     const job = jobs.find((j) => j.id === id);
     if (action === 'pause' || action === 'cancel' || action === 'restart') {
-      abortBrowserTransfer(id);
+      abortBrowserTransfer(id, action === 'cancel' || action === 'restart');
     }
 
     if (
@@ -321,7 +359,7 @@ export default function App() {
   };
 
   const handleDeleteJob = async (id: string) => {
-    abortBrowserTransfer(id);
+    abortBrowserTransfer(id, true);
     await apiClient.deleteJob(id);
     await refreshData();
   };
