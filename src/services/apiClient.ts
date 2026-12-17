@@ -44,6 +44,21 @@ export class ApiError extends Error {
   }
 }
 
+export interface AuthStatusResponse {
+  initialized: boolean;
+  mode: 'env' | 'claimed' | 'unclaimed';
+  authenticated: boolean;
+  role: 'operator' | 'device' | null;
+  deviceId: string | null;
+}
+
+export interface AuthTokenResponse {
+  token: string;
+  role: 'operator';
+  mode: string;
+  expiresInSeconds: number;
+}
+
 export interface BootstrapPayload {
   settings: AppSettings;
   devices: DeviceRecord[];
@@ -111,7 +126,7 @@ async function requestJson<T>(apiPath: string, init?: RequestInit): Promise<T> {
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       if (res.status === 401) {
-        throw new ApiError(data.error || 'Authentication required or device token expired.', 401);
+        throw new ApiError(data.error || 'Authentication required or session expired.', 401);
       }
       if (res.status === 403) {
         throw new ApiError(data.error || 'Request forbidden by backend security or CORS policy.', 403);
@@ -140,6 +155,30 @@ async function requestJson<T>(apiPath: string, init?: RequestInit): Promise<T> {
 }
 
 export const apiClient = {
+  getAuthStatus(): Promise<AuthStatusResponse> {
+    return requestJson('/api/v1/auth/status');
+  },
+
+  setupOperator(passcode: string, email?: string): Promise<AuthTokenResponse> {
+    return requestJson('/api/v1/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ passcode, email: email?.trim() || undefined }),
+    });
+  },
+
+  loginOperator(passcode: string): Promise<AuthTokenResponse> {
+    return requestJson('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    });
+  },
+
+  logoutOperator(): Promise<{ loggedOut: boolean }> {
+    return requestJson('/api/v1/auth/logout', {
+      method: 'POST',
+    });
+  },
+
   getOpenApi(): Promise<Record<string, unknown>> {
     return requestJson('/api/v1/openapi.json');
   },

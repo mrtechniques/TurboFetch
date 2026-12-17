@@ -245,9 +245,9 @@ export function extractBearerFromHeader(headerValue: string | undefined): string
   return token || null;
 }
 
-const rateBuckets = new Map<string, number[]>();
-
 export function apiRateLimiter(maxPerMinute = 120) {
+  const rateBuckets = new Map<string, number[]>();
+
   return (req: Request, res: Response, next: NextFunction): void => {
     const key = `${req.baseUrl || ''}:${req.ip || 'local'}`;
     const now = Date.now();

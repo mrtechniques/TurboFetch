@@ -21,8 +21,15 @@ import {
   ClipboardCaptureBanner,
   type CapturedLinkOffer,
 } from './components/common/ClipboardCaptureBanner';
+import { OperatorAccessGate } from './components/auth/OperatorAccessGate';
 import { classifySmartLink } from './utils/smartLinkDetector';
-import { apiClient, getControlPlaneToken } from './services/apiClient';
+import {
+  ApiError,
+  apiClient,
+  getControlPlaneToken,
+  setControlPlaneToken,
+  type AuthStatusResponse,
+} from './services/apiClient';
 import { buildWebSocketUrl, runtimeEnv } from './config/env';
 import {
   abortBrowserTransfer,
@@ -89,6 +96,9 @@ export default function App() {
   });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [devices, setDevices] = useState<DeviceRecord[]>([]);
@@ -120,7 +130,40 @@ export default function App() {
     checkedAt: new Date().toISOString(),
   });
 
+  const isOperatorAuthenticated = Boolean(
+    authStatus?.authenticated && authStatus.role === 'operator' && getControlPlaneToken()
+  );
+
+  const checkAuthStatus = useCallback(async () => {
+    setAuthChecking(true);
+    try {
+      const status = await apiClient.getAuthStatus();
+      setAuthStatus(status);
+      setAuthError(null);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to check control plane authentication status');
+    } finally {
+      setAuthChecking(false);
+    }
+  }, []);
+
+  const clearAuthSession = useCallback(() => {
+    setControlPlaneToken('');
+    setWsConnected(false);
+    setAuthStatus((prev) =>
+      prev ? { ...prev, initialized: true, authenticated: false, role: null, deviceId: null } : null
+    );
+    setJobs([]);
+    setDevices([]);
+    setHistory([]);
+    setAnalytics(null);
+  }, []);
+
   const refreshData = useCallback(async () => {
+    if (!getControlPlaneToken()) {
+      setLoading(false);
+      return;
+    }
     try {
       const [boot, stats] = await Promise.all([apiClient.bootstrap(), apiClient.getAnalytics()]);
       setSettings(boot.settings);
@@ -147,11 +190,16 @@ export default function App() {
         },
       ]);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        clearAuthSession();
+        void checkAuthStatus();
+        return;
+      }
       setLoadError(err instanceof Error ? err.message : 'Failed to load control plane state');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [checkAuthStatus, clearAuthSession]);
 
   const navigateToScreen = useCallback((screen: ScreenId) => {
     setActiveScreen(screen);
@@ -171,9 +219,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void checkAuthStatus();
+  }, [checkAuthStatus]);
+
+  useEffect(() => {
+    if (!isOperatorAuthenticated) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     void refreshData();
-  }, [refreshData]);
+  }, [isOperatorAuthenticated, refreshData]);
 
   useEffect(() => {
     if (!settings?.local_engine_url) return;
@@ -191,11 +247,12 @@ export default function App() {
   }, [settings?.local_engine_url]);
 
   useEffect(() => {
-    if (runtimeEnv.configError) {
+    const token = getControlPlaneToken();
+    if (!isOperatorAuthenticated || !token || runtimeEnv.configError) {
       setWsConnected(false);
       return;
     }
-    const wsUrl = buildWebSocketUrl(getControlPlaneToken());
+    const wsUrl = buildWebSocketUrl(token);
     if (!wsUrl) {
       setWsConnected(false);
       return;
@@ -207,7 +264,7 @@ export default function App() {
     let attempt = 0;
 
     const connect = () => {
-      if (unmounted) return;
+      if (unmounted || !getControlPlaneToken()) return;
       try {
         ws = new WebSocket(wsUrl);
       } catch {
@@ -222,9 +279,14 @@ export default function App() {
       ws.onerror = () => {
         setWsConnected(false);
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsConnected(false);
-        if (!unmounted) {
+        if (ev.code === 4001) {
+          clearAuthSession();
+          void checkAuthStatus();
+          return;
+        }
+        if (!unmounted && getControlPlaneToken()) {
           const delayMs = Math.min(30000, 3000 * Math.pow(2, attempt));
           attempt += 1;
           reconnectTimer = setTimeout(connect, delayMs);
@@ -241,7 +303,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [refreshData]);
+  }, [isOperatorAuthenticated, refreshData, checkAuthStatus, clearAuthSession]);
 
   useEffect(() => {
 
@@ -633,6 +695,16 @@ export default function App() {
     await refreshData();
   };
 
+  const handleLockSession = useCallback(async () => {
+    try {
+      await apiClient.logoutOperator();
+    } catch {
+      // Ignore network/token errors during explicit lock
+    }
+    clearAuthSession();
+    void checkAuthStatus();
+  }, [checkAuthStatus, clearAuthSession]);
+
   const activeCount = jobs.filter((j) =>
     ['downloading', 'probing', 'verifying'].includes(j.status)
   ).length;
@@ -640,6 +712,39 @@ export default function App() {
   const completedCount = jobs.filter((j) => j.status === 'completed').length;
 
   const activeProfile: DownloadProfileId = settings?.default_profile || 'max_speed';
+
+  if (authChecking && !authStatus) {
+    return (
+      <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
+        <div className="min-h-screen bg-[var(--tf-bg-secondary)] flex items-center justify-center p-4">
+          <div className="w-full max-w-md h-64 rounded-2xl bg-[var(--tf-surface)] border border-[var(--tf-border)] animate-pulse" />
+        </div>
+      </ThemeProvider>
+    );
+  }
+
+  if (!isOperatorAuthenticated) {
+    return (
+      <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
+        <OperatorAccessGate
+          authStatus={authStatus}
+          statusError={authError}
+          onRetryStatus={() => void checkAuthStatus()}
+          onAuthenticated={() => {
+            setAuthStatus({
+              initialized: true,
+              mode: authStatus?.mode === 'unclaimed' ? 'claimed' : (authStatus?.mode || 'claimed'),
+              authenticated: true,
+              role: 'operator',
+              deviceId: null,
+            });
+            setLoading(true);
+            void refreshData();
+          }}
+        />
+      </ThemeProvider>
+    );
+  }
 
   return (
     <ThemeProvider initialServerTheme={settings?.theme_mode} onSyncTheme={handleSyncTheme}>
@@ -670,6 +775,7 @@ export default function App() {
               navigateToScreen('new-download');
             }}
             onOpenMobileMenu={() => setMobileMenuOpen(true)}
+            onLockSession={() => void handleLockSession()}
           />
 
           <main className="flex-1 p-4 sm:p-6 pb-20 lg:pb-6 overflow-y-auto">

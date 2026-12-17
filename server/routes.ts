@@ -2,12 +2,20 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import { db } from './db.ts';
 import {
+  authenticateToken,
+  canAccessJob,
+  getOperatorAuthState,
   getPrincipal,
+  issueOperatorSessionToken,
   requireAuth,
   requireOperator,
+  revokeOperatorSessions,
+  setupInitialOperatorPasscode,
+  verifyOperatorPasscode,
 } from './auth.ts';
 import {
   apiRateLimiter,
+  extractBearerFromHeader,
   hashToken,
   isValidCentralServerUrl,
   isValidGitHubUrl,
@@ -18,6 +26,7 @@ import {
 } from './security.ts';
 
 export type WsBroadcaster = (event: string, payload: unknown) => void;
+export type AuthRevokedHandler = (target: { role: 'operator' } | { role: 'device'; deviceId: string }) => void;
 
 const VALID_CHUNK_STATUSES = new Set([
   'PENDING',
@@ -88,7 +97,10 @@ function recordJobEvent(jobId: string, eventType: string, message: string, httpS
   );
 }
 
-export function createApiRouter(broadcast: WsBroadcaster): Router {
+export function createApiRouter(
+  broadcast: WsBroadcaster,
+  onAuthRevoked?: AuthRevokedHandler
+): Router {
   const router = Router();
   router.use(apiRateLimiter(240));
 
@@ -101,9 +113,67 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     });
   });
 
+  router.get('/auth/status', (req, res) => {
+    const state = getOperatorAuthState();
+    const token = extractBearerFromHeader(req.headers.authorization);
+    const principal = authenticateToken(token);
+    res.json({
+      initialized: state.initialized,
+      mode: state.mode,
+      authenticated: Boolean(principal),
+      role: principal?.role ?? null,
+      deviceId: principal?.deviceId ?? null,
+    });
+  });
+
+  const authRateLimit = apiRateLimiter(20);
+
+  router.post('/auth/setup', authRateLimit, (req, res) => {
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email : null;
+    const result = setupInitialOperatorPasscode(passcode, email);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({
+      token: result.token,
+      role: 'operator',
+      mode: result.mode,
+      expiresInSeconds: 12 * 3600,
+    });
+  });
+
+  router.post('/auth/login', authRateLimit, (req, res) => {
+    const state = getOperatorAuthState();
+    if (!state.initialized) {
+      res.status(409).json({
+        error: 'Control plane operator passcode has not been configured yet. Complete initial setup first.',
+      });
+      return;
+    }
+    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode : '';
+    if (!verifyOperatorPasscode(passcode)) {
+      res.status(401).json({ error: 'Invalid operator passcode.' });
+      return;
+    }
+    res.json({
+      token: issueOperatorSessionToken(),
+      role: 'operator',
+      mode: state.mode,
+      expiresInSeconds: 12 * 3600,
+    });
+  });
+
   router.use(requireAuth);
 
-  router.get('/bootstrap', (_req, res) => {
+  router.post('/auth/logout', requireOperator, (_req, res) => {
+    revokeOperatorSessions();
+    onAuthRevoked?.({ role: 'operator' });
+    res.json({ loggedOut: true });
+  });
+
+  router.get('/bootstrap', requireOperator, (_req, res) => {
     const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get();
     const devices = db
       .prepare('SELECT id, name, platform, token_prefix, engine_version, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC')
@@ -177,20 +247,58 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     });
   });
 
-  router.get('/jobs', (_req, res) => {
-    const jobs = db
-      .prepare(`
-        SELECT * FROM download_jobs
-        ORDER BY queue_position ASC,
-          CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
-          created_at DESC
-      `)
-      .all();
+  router.get('/jobs', (req, res) => {
+    const principal = getPrincipal(req);
+    const isDevice = principal?.role === 'device';
+    const jobs = (
+      isDevice
+        ? db
+            .prepare(`
+              SELECT * FROM download_jobs
+              WHERE device_id = ?
+              ORDER BY queue_position ASC,
+                CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+                created_at DESC
+            `)
+            .all(principal.deviceId)
+        : db
+            .prepare(`
+              SELECT * FROM download_jobs
+              ORDER BY queue_position ASC,
+                CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END ASC,
+                created_at DESC
+            `)
+            .all()
+    ) as Array<{ id: string }>;
+
+    const allChunks = getChunksGroupedByJob();
+    const allEvents = getEventsGroupedByJob();
+    const allSamples = getSpeedSamplesGroupedByJob();
+
+    if (!isDevice) {
+      res.json({
+        jobs,
+        chunksByJob: allChunks,
+        eventsByJob: allEvents,
+        samplesByJob: allSamples,
+      });
+      return;
+    }
+
+    const allowedIds = new Set(jobs.map((j) => j.id));
+    const filterByJobId = (map: Record<string, unknown[]>): Record<string, unknown[]> => {
+      const out: Record<string, unknown[]> = {};
+      for (const jobId of allowedIds) {
+        if (map[jobId]) out[jobId] = map[jobId];
+      }
+      return out;
+    };
+
     res.json({
       jobs,
-      chunksByJob: getChunksGroupedByJob(),
-      eventsByJob: getEventsGroupedByJob(),
-      samplesByJob: getSpeedSamplesGroupedByJob(),
+      chunksByJob: filterByJobId(allChunks),
+      eventsByJob: filterByJobId(allEvents),
+      samplesByJob: filterByJobId(allSamples),
     });
   });
 
@@ -278,14 +386,19 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         : Number(settings.auto_adjust_connections ?? 1);
 
     const principal = getPrincipal(req);
-    const requestedDeviceId =
-      typeof req.body?.device_id === 'string' && req.body.device_id.trim()
-        ? req.body.device_id.trim()
-        : principal?.deviceId || 'dev-web-console';
-    const existingDevice = db
-      .prepare('SELECT id FROM devices WHERE id = ?')
-      .get(requestedDeviceId) as { id: string } | undefined;
-    const deviceId = existingDevice ? existingDevice.id : 'dev-web-console';
+    let deviceId = 'dev-web-console';
+    if (principal?.role === 'device' && principal.deviceId) {
+      deviceId = principal.deviceId;
+    } else {
+      const requestedDeviceId =
+        typeof req.body?.device_id === 'string' && req.body.device_id.trim()
+          ? req.body.device_id.trim()
+          : 'dev-web-console';
+      const existingDevice = db
+        .prepare('SELECT id FROM devices WHERE id = ?')
+        .get(requestedDeviceId) as { id: string } | undefined;
+      deviceId = existingDevice ? existingDevice.id : 'dev-web-console';
+    }
     const expectedSha256 =
       typeof req.body?.expected_sha256 === 'string' && /^[a-fA-F0-9]{64}$/.test(req.body.expected_sha256.trim())
         ? req.body.expected_sha256.trim().toLowerCase()
@@ -421,6 +534,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Download job not found' });
       return;
     }
+    if (!canAccessJob(getPrincipal(req), existing.device_id)) {
+      res.status(403).json({ error: 'Device token cannot modify another device job configuration.' });
+      return;
+    }
 
     const isActiveOrPaused = ['downloading', 'paused', 'probing', 'verifying'].includes(String(existing.status));
     const profile =
@@ -518,6 +635,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     const existing = db.prepare('SELECT * FROM download_jobs WHERE id = ?').get(req.params.id) as Record<string, unknown> | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Download job not found' });
+      return;
+    }
+    if (!canAccessJob(getPrincipal(req), existing.device_id)) {
+      res.status(403).json({ error: 'Device token cannot update another device job.' });
       return;
     }
 
@@ -764,6 +885,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Job not found' });
       return;
     }
+    if (!canAccessJob(getPrincipal(req), job.device_id)) {
+      res.status(403).json({ error: 'Device token cannot retry chunks for another device job.' });
+      return;
+    }
     const now = new Date().toISOString();
     const info = db
       .prepare("UPDATE download_chunks SET status = 'PENDING', last_error = NULL, updated_at = ? WHERE job_id = ? AND status = 'FAILED'")
@@ -785,8 +910,17 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Job not found' });
       return;
     }
+    const principal = getPrincipal(req);
+    if (!canAccessJob(principal, job.device_id)) {
+      res.status(403).json({ error: 'Device token cannot control another device job.' });
+      return;
+    }
 
     const action = req.body?.action;
+    if ((action === 'move_up' || action === 'move_down') && principal?.role !== 'operator') {
+      res.status(403).json({ error: 'Operator privileges are required to reorder the global queue.' });
+      return;
+    }
     const now = new Date().toISOString();
 
     if (action === 'pause') {
@@ -847,7 +981,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ job: updated });
   });
 
-  router.post('/jobs/reorder', (req, res) => {
+  router.post('/jobs/reorder', requireOperator, (req, res) => {
     const orderedIds = Array.isArray(req.body?.orderedIds) ? req.body.orderedIds.map(String) : null;
     if (!orderedIds || orderedIds.length === 0) {
       res.status(400).json({ error: 'orderedIds array is required' });
@@ -875,7 +1009,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ jobs });
   });
 
-  router.post('/queue/action', (req, res) => {
+  router.post('/queue/action', requireOperator, (req, res) => {
     const action = req.body?.action;
     const now = new Date().toISOString();
     if (action === 'pause_queue') {
@@ -915,6 +1049,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Job not found' });
       return;
     }
+    if (!canAccessJob(getPrincipal(req), job.device_id)) {
+      res.status(403).json({ error: 'Device token cannot resolve duplicates for another device job.' });
+      return;
+    }
     const action = req.body?.action;
     if (!['skip', 'rename', 'replace', 'keep_both'].includes(action)) {
       res.status(400).json({ error: 'action must be skip, rename, replace, or keep_both' });
@@ -944,6 +1082,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Job not found' });
       return;
     }
+    if (!canAccessJob(getPrincipal(req), job.device_id)) {
+      res.status(403).json({ error: 'Device token cannot undo file organization for another device job.' });
+      return;
+    }
     const now = new Date().toISOString();
     db.prepare('UPDATE organization_history SET undone = 1 WHERE job_id = ?').run(req.params.id);
     db.prepare(`
@@ -957,7 +1099,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ job: updated });
   });
 
-  router.delete('/jobs/:id', (req, res) => {
+  router.delete('/jobs/:id', requireOperator, (req, res) => {
     const info = db.prepare('DELETE FROM download_jobs WHERE id = ?').run(req.params.id);
     if (info.changes === 0) {
       res.status(404).json({ error: 'Job not found' });
@@ -967,7 +1109,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ deleted: true, id: req.params.id });
   });
 
-  router.get('/history', (_req, res) => {
+  router.get('/history', requireOperator, (_req, res) => {
     const history = db.prepare('SELECT * FROM download_history ORDER BY recorded_at DESC LIMIT 200').all();
     res.json({ history });
   });
@@ -978,7 +1120,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ cleared: true });
   });
 
-  router.get('/devices', (_req, res) => {
+  router.get('/devices', requireOperator, (_req, res) => {
     const devices = db
       .prepare('SELECT id, name, platform, token_prefix, engine_version, status, last_seen_at, created_at FROM devices ORDER BY created_at ASC')
       .all();
@@ -1030,6 +1172,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       res.status(404).json({ error: 'Device not found' });
       return;
     }
+    onAuthRevoked?.({ role: 'device', deviceId: req.params.id });
     broadcast('device.deleted', { id: req.params.id });
     res.json({ deleted: true });
   });
@@ -1039,7 +1182,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ settings });
   });
 
-  router.patch('/settings', (req, res) => {
+  router.patch('/settings', requireOperator, (req, res) => {
     const current = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
 
     if (typeof req.body?.local_engine_url === 'string' && !isValidLocalEngineUrl(req.body.local_engine_url)) {
@@ -1225,17 +1368,17 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ settings: updated });
   });
 
-  router.get('/bandwidth/history', (_req, res) => {
+  router.get('/bandwidth/history', requireOperator, (_req, res) => {
     const samples = db.prepare('SELECT * FROM bandwidth_telemetry ORDER BY id DESC LIMIT 120').all().reverse();
     res.json({ samples });
   });
 
-  router.get('/organization/history', (_req, res) => {
+  router.get('/organization/history', requireOperator, (_req, res) => {
     const history = db.prepare('SELECT * FROM organization_history ORDER BY moved_at DESC LIMIT 100').all();
     res.json({ history });
   });
 
-  router.get('/sync/snapshot', (req, res) => {
+  router.get('/sync/snapshot', requireOperator, (req, res) => {
     const settings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
     const includeLocalPaths = req.query.includeLocalPaths === 'true' && Boolean(settings?.sync_device_paths);
     const portableSettings = { ...settings };
@@ -1253,7 +1396,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     });
   });
 
-  router.post('/sync/merge', (req, res) => {
+  router.post('/sync/merge', requireOperator, (req, res) => {
     const currentSettings = db.prepare('SELECT * FROM app_settings WHERE id = 1').get() as Record<string, unknown>;
     const incomingSettings = req.body?.settings as Record<string, unknown> | undefined;
     const incomingJobs = Array.isArray(req.body?.jobs) ? (req.body.jobs as Array<Record<string, unknown>>) : [];
@@ -1376,7 +1519,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     });
   });
 
-  router.get('/analytics', (_req, res) => {
+  router.get('/analytics', requireOperator, (_req, res) => {
     const totals = db.prepare(`
       SELECT
         COUNT(*) as total_jobs,
@@ -1414,7 +1557,7 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
     res.json({ totals, historicalStats, byProfile, byProtocol });
   });
 
-  router.get('/openapi.json', (_req, res) => {
+  router.get('/openapi.json', requireOperator, (_req, res) => {
     res.json({
       openapi: '3.1.0',
       info: {
@@ -1424,6 +1567,10 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
       },
       paths: {
         '/api/v1/health': { get: { summary: 'Service health check' } },
+        '/api/v1/auth/status': { get: { summary: 'Check operator setup status and current Bearer credential state' } },
+        '/api/v1/auth/setup': { post: { summary: 'One-time initial operator passcode claim' } },
+        '/api/v1/auth/login': { post: { summary: 'Authenticate operator passcode for signed session token' } },
+        '/api/v1/auth/logout': { post: { summary: 'Revoke active operator session tokens' } },
         '/api/v1/inspect': { post: { summary: 'SSRF-guarded URL validation & protocol detection' } },
         '/api/v1/jobs': { get: { summary: 'List download jobs, chunks, events, and speed samples' }, post: { summary: 'Register download job with queue priority and organization metadata' } },
         '/api/v1/jobs/reorder': { post: { summary: 'Persist drag-and-drop queue ordering' } },

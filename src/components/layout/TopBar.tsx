@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, Monitor, Moon, Plus, Sun } from 'lucide-react';
+import { LogOut, Menu, Monitor, Moon, Plus, Sun } from 'lucide-react';
 import { useTheme } from '../../theme/ThemeProvider';
 import type { DownloadProfileId, ScreenId, ThemeMode } from '../../types/turbofetch';
 
@@ -26,6 +26,7 @@ interface TopBarProps {
   onChangeProfile: (profile: DownloadProfileId) => void;
   onOpenNewDownload: () => void;
   onOpenMobileMenu: () => void;
+  onLockSession?: () => void;
 }
 
 const THEME_OPTIONS: Array<{ mode: ThemeMode; label: string; Icon: React.ComponentType<{ className?: string }> }> = [
@@ -40,6 +41,7 @@ export function TopBar({
   onChangeProfile,
   onOpenNewDownload,
   onOpenMobileMenu,
+  onLockSession,
 }: TopBarProps) {
   const meta = SCREEN_TITLES[activeScreen];
   const { mode, setMode, cycleMode } = useTheme();
@@ -140,6 +142,18 @@ export function TopBar({
         >
           <CurrentThemeIcon className="w-4 h-4" />
         </button>
+
+        {onLockSession && (
+          <button
+            type="button"
+            onClick={onLockSession}
+            title="Lock operator session"
+            aria-label="Lock operator session"
+            className="p-2 bg-[var(--tf-bg-secondary)] hover:bg-[var(--tf-surface-hover)] border border-[var(--tf-border)] text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)] rounded-lg transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        )}
 
         <button
           type="button"

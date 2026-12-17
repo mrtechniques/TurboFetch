@@ -5,7 +5,8 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { initDatabase } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
-import { authenticateDeviceToken } from './server/auth.ts';
+import { authenticateToken, type AuthPrincipal } from './server/auth.ts';
+import { extractBearerFromHeader } from './server/security.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -46,6 +47,23 @@ function isOriginAllowed(origin: string | undefined, requestHost: string | undef
   } catch {
     return false;
   }
+}
+
+function shouldDeliverWsEvent(
+  principal: AuthPrincipal | undefined,
+  event: string,
+  payload: unknown
+): boolean {
+  if (!principal) return false;
+  if (principal.role === 'operator') return true;
+
+  // Paired device sockets receive only global settings updates or job events owned by that device.
+  if (event === 'settings.updated') return true;
+  if (event.startsWith('job.') && payload && typeof payload === 'object') {
+    const jobDeviceId = (payload as { device_id?: unknown }).device_id;
+    return typeof jobDeviceId === 'string' && jobDeviceId === principal.deviceId;
+  }
+  return false;
 }
 
 async function startServer(): Promise<void> {
@@ -102,6 +120,7 @@ async function startServer(): Promise<void> {
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
+  const clientPrincipals = new WeakMap<WebSocket, AuthPrincipal>();
 
   server.on('upgrade', (request, socket, head) => {
     try {
@@ -120,13 +139,19 @@ async function startServer(): Promise<void> {
         socket.destroy();
         return;
       }
-      const token = parsed.searchParams.get('token');
-      if (token && !authenticateDeviceToken(token)) {
+
+      const token =
+        parsed.searchParams.get('token')?.trim() ||
+        extractBearerFromHeader(request.headers.authorization);
+      const principal = authenticateToken(token);
+      if (!principal) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
       }
+
       wss.handleUpgrade(request, socket, head, (ws) => {
+        clientPrincipals.set(ws, principal);
         wss.emit('connection', ws, request);
       });
     } catch {
@@ -137,23 +162,44 @@ async function startServer(): Promise<void> {
   const broadcast = (event: string, payload: unknown): void => {
     const message = JSON.stringify({ event, payload, timestamp: new Date().toISOString() });
     wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
+      if (client.readyState !== WebSocket.OPEN) return;
+      const principal = clientPrincipals.get(client);
+      if (shouldDeliverWsEvent(principal, event, payload)) {
         client.send(message);
       }
     });
   };
 
+  const revokeWsClients = (target: { role: 'operator' } | { role: 'device'; deviceId: string }): void => {
+    wss.clients.forEach((client) => {
+      const principal = clientPrincipals.get(client);
+      if (!principal) return;
+      const matches =
+        target.role === 'operator'
+          ? principal.role === 'operator'
+          : principal.role === 'device' && principal.deviceId === target.deviceId;
+      if (matches) {
+        client.close(4001, 'Session revoked');
+      }
+    });
+  };
+
   wss.on('connection', (socket) => {
+    const principal = clientPrincipals.get(socket);
     socket.send(
       JSON.stringify({
         event: 'ws.connected',
-        payload: { service: 'turbofetch-control-plane', fileProxy: false },
+        payload: {
+          service: 'turbofetch-control-plane',
+          fileProxy: false,
+          role: principal?.role ?? null,
+        },
         timestamp: new Date().toISOString(),
       })
     );
   });
 
-  app.use('/api/v1', createApiRouter(broadcast));
+  app.use('/api/v1', createApiRouter(broadcast, revokeWsClients));
 
   // Global JSON error handler: never expose stack traces or internal server details
   app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {

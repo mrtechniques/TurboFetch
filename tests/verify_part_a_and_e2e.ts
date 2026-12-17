@@ -292,10 +292,32 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
     const health = await fetch(`${baseUrl}/health`).then((r) => r.json());
     assert.equal(health.fileProxyEnabled, false);
 
+    // Unauthenticated operator calls must be rejected cleanly with 401
+    const unauthBootstrap = await fetch(`${baseUrl}/bootstrap`);
+    assert.equal(unauthBootstrap.status, 401);
+
+    // Claim initial operator access for this isolated test DB
+    const setupRes = await fetch(`${baseUrl}/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode: 'TurboFetch#Test2026', email: 'test-op@example.com' }),
+    });
+    assert.equal(setupRes.status, 201);
+    const { token: operatorToken } = (await setupRes.json()) as { token: string };
+    assert.ok(operatorToken.startsWith('tf_op.'));
+
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${operatorToken}`,
+    };
+    const bearerOnly = {
+      Authorization: `Bearer ${operatorToken}`,
+    };
+
     // Register two jobs with different priorities & categories
     const j1Res = await fetch(`${baseUrl}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         url: 'https://93.184.216.34/report.pdf',
         filename: 'report.pdf',
@@ -313,7 +335,7 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
 
     const j2Res = await fetch(`${baseUrl}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         url: 'https://1.1.1.1/installer.exe',
         filename: 'installer.exe',
@@ -329,7 +351,7 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
     // SSRF guard blocks private/loopback URLs
     const ssrfRes = await fetch(`${baseUrl}/jobs`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         url: 'http://169.254.169.254/latest/meta-data',
         filename: 'meta.txt',
@@ -342,7 +364,7 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
     // Queue reorder
     const reorderRes = await fetch(`${baseUrl}/jobs/reorder`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ orderedIds: [j2.id, j1.id] }),
     });
     assert.equal(reorderRes.status, 200);
@@ -352,14 +374,14 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
     // Queue actions (pause_queue / resume_queue)
     const pauseAll = await fetch(`${baseUrl}/queue/action`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ action: 'pause_queue' }),
     }).then((r) => r.json());
     assert.equal(pauseAll.queue_paused, true);
 
     const resumeAll = await fetch(`${baseUrl}/queue/action`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ action: 'resume_queue' }),
     }).then((r) => r.json());
     assert.equal(resumeAll.queue_paused, false);
@@ -370,7 +392,7 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
 
     await fetch(`${baseUrl}/jobs/${j1.id}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         status: 'completed',
         downloaded_bytes: 9,
@@ -391,30 +413,37 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
 
     const dupResolve = await fetch(`${baseUrl}/jobs/${j1.id}/duplicate-resolve`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({ action: 'rename' }),
     });
     assert.equal(dupResolve.status, 200);
     const dupJson = await dupResolve.json();
     assert.equal(dupJson.job.duplicate_status, 'resolved');
 
-    const undoRes = await fetch(`${baseUrl}/jobs/${j1.id}/undo-organize`, { method: 'POST' });
+    const undoRes = await fetch(`${baseUrl}/jobs/${j1.id}/undo-organize`, {
+      method: 'POST',
+      headers: bearerOnly,
+    });
     assert.equal(undoRes.status, 200);
     const undoJson = await undoRes.json();
     assert.equal(undoJson.job.organized_path, origFile);
 
-    const orgHistory = await fetch(`${baseUrl}/organization/history`).then((r) => r.json());
+    const orgHistory = await fetch(`${baseUrl}/organization/history`, {
+      headers: bearerOnly,
+    }).then((r) => r.json());
     assert.ok(orgHistory.history.length >= 1);
     assert.equal(orgHistory.history[0].undone, 1);
 
-    const bwHistory = await fetch(`${baseUrl}/bandwidth/history`).then((r) => r.json());
+    const bwHistory = await fetch(`${baseUrl}/bandwidth/history`, {
+      headers: bearerOnly,
+    }).then((r) => r.json());
     assert.ok(Array.isArray(bwHistory.samples));
     assert.ok(bwHistory.samples.length >= 1);
 
     // Bandwidth, organization, and Android policy settings update
     const updatedSettings = await fetch(`${baseUrl}/settings`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         speed_limit_kbps: 2048,
         bandwidth_allocation_mode: 'equal',
@@ -428,13 +457,15 @@ async function testExpressControlPlaneAndMigrations(): Promise<void> {
     assert.equal(updatedSettings.settings.bandwidth_allocation_mode, 'equal');
 
     // Sync snapshot omits local paths when sync_device_paths is false
-    const snap = await fetch(`${baseUrl}/sync/snapshot?includeLocalPaths=true`).then((r) => r.json());
+    const snap = await fetch(`${baseUrl}/sync/snapshot?includeLocalPaths=true`, {
+      headers: bearerOnly,
+    }).then((r) => r.json());
     assert.equal(snap.settings.default_download_dir, undefined);
 
     // Sync merge rejects stale settings timestamps & duplicate active URLs
     const staleMerge = await fetch(`${baseUrl}/sync/merge`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders,
       body: JSON.stringify({
         settings: {
           updated_at: '2000-01-01T00:00:00.000Z',
