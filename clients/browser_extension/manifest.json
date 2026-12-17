@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "TURBOFETCH Browser Capture",
+  "version": "1.0.0",
+  "description": "Optionally intercept browser downloads and send them to TURBOFETCH with parallel multi-chunk acceleration.",
+  "permissions": [
+    "downloads",
+    "storage",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:47820/*",
+    "http://localhost:47820/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "TURBOFETCH Browser Capture"
+  }
+}

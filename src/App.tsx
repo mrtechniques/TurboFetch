@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Sidebar } from './components/layout/Sidebar';
 import { TopBar } from './components/layout/TopBar';
 import { MobileNavBar } from './components/layout/MobileNavBar';
@@ -16,6 +16,10 @@ import { DeviceManagementScreen } from './screens/DeviceManagementScreen';
 import { ApplicationSettingsScreen } from './screens/ApplicationSettingsScreen';
 import { AboutScreen } from './screens/AboutScreen';
 import { OperatorAuthGate } from './components/auth/OperatorAuthGate';
+import {
+  ClipboardCaptureBanner,
+  type CapturedLinkOffer,
+} from './components/common/ClipboardCaptureBanner';
 import { apiClient, getAuthToken, setAuthToken, setOnUnauthorized } from './services/apiClient';
 import {
   abortBrowserTransfer,
@@ -73,6 +77,9 @@ export default function App() {
   const [analytics, setAnalytics] = useState<AnalyticsSummary | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetryPoint[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
+  const [capturedOffer, setCapturedOffer] = useState<CapturedLinkOffer | null>(null);
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const dismissedUrlsRef = useRef<Set<string>>(new Set());
   const [localEngineHealth, setLocalEngineHealth] = useState<LocalEngineHealth>({
     reachable: false,
     checkedAt: new Date().toISOString(),
@@ -238,6 +245,120 @@ export default function App() {
       navConn?.removeEventListener?.('change', handleNetworkRecovered);
     };
   }, [authState.authenticated, jobs, localEngineHealth.reachable, settings?.local_engine_url, refreshData]);
+
+  const tryOfferCapturedUrl = useCallback(
+    (rawText: string, source: CapturedLinkOffer['source']) => {
+      const candidate = rawText.trim();
+      if (!candidate || candidate.length > 2048 || /\s/.test(candidate)) return;
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+        const normalized = parsed.href;
+        if (dismissedUrlsRef.current.has(normalized)) return;
+        if (jobs.some((j) => j.url === normalized && !['completed', 'cancelled'].includes(j.status))) {
+          return;
+        }
+        setCapturedOffer({ url: normalized, source });
+      } catch {
+        // Ignore non-URL clipboard/drop content safely
+      }
+    },
+    [jobs]
+  );
+
+  // Optional Clipboard Link Detection (only runs when enabled by user in Settings)
+  useEffect(() => {
+    if (!authState.authenticated || !settings?.clipboard_watch_enabled) {
+      setCapturedOffer((prev) => (prev?.source === 'clipboard' ? null : prev));
+      return;
+    }
+
+    const inspectClipboard = async () => {
+      if (document.visibilityState !== 'visible') return;
+      try {
+        if (!navigator.clipboard?.readText) return;
+        const text = await navigator.clipboard.readText();
+        tryOfferCapturedUrl(text, 'clipboard');
+      } catch {
+        // Browser denied clipboard read or tab not focused; ignore silently
+      }
+    };
+
+    const handleCopy = () => {
+      const selected = window.getSelection()?.toString() || '';
+      if (selected) {
+        tryOfferCapturedUrl(selected, 'clipboard');
+      } else {
+        setTimeout(() => void inspectClipboard(), 120);
+      }
+    };
+
+    const handleFocus = () => {
+      void inspectClipboard();
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void inspectClipboard();
+      }
+    };
+
+    void inspectClipboard();
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('copy', handleCopy);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('copy', handleCopy);
+    };
+  }, [authState.authenticated, settings?.clipboard_watch_enabled, tryOfferCapturedUrl]);
+
+  // Optional Browser Download Capture (drag-and-drop links, ?capture= handoff, and anchor interception)
+  useEffect(() => {
+    if (!authState.authenticated || !settings?.browser_capture_enabled) {
+      setCapturedOffer((prev) =>
+        prev && prev.source !== 'clipboard' ? null : prev
+      );
+      return;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const handoff = params.get('capture') || params.get('url');
+    if (handoff) {
+      tryOfferCapturedUrl(handoff, 'browser_handoff');
+      params.delete('capture');
+      params.delete('url');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+
+    const handleDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes('text/uri-list') || e.dataTransfer?.types?.includes('text/plain')) {
+        e.preventDefault();
+      }
+    };
+
+    const handleDrop = (e: DragEvent) => {
+      const uriList = e.dataTransfer?.getData('text/uri-list') || e.dataTransfer?.getData('text/plain') || '';
+      const firstLine = uriList
+        .split('\n')
+        .map((s) => s.trim())
+        .find((s) => s && !s.startsWith('#'));
+      if (firstLine) {
+        e.preventDefault();
+        tryOfferCapturedUrl(firstLine, 'browser_drop');
+      }
+    };
+
+    document.addEventListener('dragover', handleDragOver);
+    document.addEventListener('drop', handleDrop);
+    return () => {
+      document.removeEventListener('dragover', handleDragOver);
+      document.removeEventListener('drop', handleDrop);
+    };
+  }, [authState.authenticated, settings?.browser_capture_enabled, tryOfferCapturedUrl]);
 
   const handleToggleCollapse = () => {
     setSidebarCollapsed((prev) => {
@@ -473,6 +594,34 @@ export default function App() {
           />
 
           <main className="flex-1 p-4 sm:p-6 pb-20 lg:pb-6 overflow-y-auto">
+            {capturedOffer && (
+              <ClipboardCaptureBanner
+                offer={capturedOffer}
+                busy={captureBusy}
+                onDownloadNow={(url) => {
+                  setCaptureBusy(true);
+                  void handleQuickAddUrl(url)
+                    .then(() => {
+                      dismissedUrlsRef.current.add(url);
+                      setCapturedOffer(null);
+                    })
+                    .catch((err) => {
+                      setLoadError(err instanceof Error ? err.message : 'Unable to start captured download');
+                    })
+                    .finally(() => setCaptureBusy(false));
+                }}
+                onConfigure={(url) => {
+                  dismissedUrlsRef.current.add(url);
+                  setCapturedOffer(null);
+                  handleConfigureUrl(url);
+                }}
+                onDismiss={(url) => {
+                  dismissedUrlsRef.current.add(url);
+                  setCapturedOffer(null);
+                }}
+              />
+            )}
+
             {loading && (
               <div className="space-y-4">
                 <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

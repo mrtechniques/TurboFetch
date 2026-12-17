@@ -963,6 +963,14 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         typeof req.body?.creator_github_url === 'string'
           ? req.body.creator_github_url.trim().slice(0, 200)
           : (current.creator_github_url || ''),
+      clipboard_watch_enabled:
+        typeof req.body?.clipboard_watch_enabled === 'boolean'
+          ? (req.body.clipboard_watch_enabled ? 1 : 0)
+          : current.clipboard_watch_enabled,
+      browser_capture_enabled:
+        typeof req.body?.browser_capture_enabled === 'boolean'
+          ? (req.body.browser_capture_enabled ? 1 : 0)
+          : current.browser_capture_enabled,
       updated_at: new Date().toISOString(),
     };
 
@@ -992,6 +1000,8 @@ export function createApiRouter(broadcast: WsBroadcaster): Router {
         theme_mode = @theme_mode,
         creator_name = @creator_name,
         creator_github_url = @creator_github_url,
+        clipboard_watch_enabled = @clipboard_watch_enabled,
+        browser_capture_enabled = @browser_capture_enabled,
         updated_at = @updated_at
       WHERE id = 1
     `).run(next);

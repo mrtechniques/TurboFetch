@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Monitor, Moon, Sun } from 'lucide-react';
+import { CheckCircle2, ClipboardCheck, Globe, Monitor, Moon, Sun } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { useTheme } from '../theme/ThemeProvider';
 import type { AppSettings, ThemeMode } from '../types/turbofetch';
@@ -49,9 +49,42 @@ export function ApplicationSettingsScreen({
   const [scheduleEnd, setScheduleEnd] = useState(settings.schedule_end_hhmm);
   const [creatorName, setCreatorName] = useState(settings.creator_name || 'Shajith');
   const [creatorGithubUrl, setCreatorGithubUrl] = useState(settings.creator_github_url || '');
+  const [clipboardWatch, setClipboardWatch] = useState(Boolean(settings.clipboard_watch_enabled));
+  const [browserCapture, setBrowserCapture] = useState(Boolean(settings.browser_capture_enabled));
+  const [clipboardPermMsg, setClipboardPermMsg] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleToggleCapturePref = async (
+    field: 'clipboard_watch_enabled' | 'browser_capture_enabled',
+    enabled: boolean
+  ) => {
+    setError(null);
+    setClipboardPermMsg(null);
+    if (field === 'clipboard_watch_enabled') {
+      setClipboardWatch(enabled);
+      if (enabled && navigator.clipboard?.readText) {
+        try {
+          await navigator.clipboard.readText();
+          setClipboardPermMsg('Clipboard access granted.');
+        } catch {
+          setClipboardPermMsg(
+            'Browser clipboard read requires focus or permission approval when you switch back to this tab.'
+          );
+        }
+      }
+    } else {
+      setBrowserCapture(enabled);
+    }
+
+    try {
+      const res = await apiClient.updateSettings({ [field]: enabled });
+      onUpdated(res.settings);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update capture preference');
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -70,6 +103,8 @@ export function ApplicationSettingsScreen({
         theme_mode: mode,
         creator_name: creatorName.trim() || 'Shajith',
         creator_github_url: creatorGithubUrl.trim(),
+        clipboard_watch_enabled: clipboardWatch,
+        browser_capture_enabled: browserCapture,
       });
       onUpdated(res.settings);
       setSaved(true);
@@ -276,6 +311,78 @@ export function ApplicationSettingsScreen({
           </button>
         </div>
       </form>
+
+      {/* Clipboard & Browser Download Capture */}
+      <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-4">
+        <div>
+          <h2 className="text-base font-semibold text-[var(--tf-text)]">
+            Link & Browser Download Detection
+          </h2>
+          <p className="text-xs text-[var(--tf-text-secondary)] mt-0.5">
+            Optional user-controlled capture features. Both stay disabled until you turn them on.
+          </p>
+        </div>
+
+        <div className="space-y-3">
+          <div className="p-4 rounded-xl bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <ClipboardCheck className="w-4 h-4 text-[var(--tf-accent)] mt-0.5 shrink-0" />
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-[var(--tf-text)]">
+                  Detect Copied Download Links (Clipboard Watch)
+                </div>
+                <p className="text-xs text-[var(--tf-text-secondary)] leading-relaxed">
+                  Checks the clipboard locally when you focus TurboFetch and prompts you when a valid <code className="text-[var(--tf-text)]">http(s)://</code> URL is detected. Non-URL clipboard text is ignored and never sent to the server.
+                </p>
+                {clipboardPermMsg && (
+                  <p className="text-[11px] text-[var(--tf-accent)]">{clipboardPermMsg}</p>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={clipboardWatch}
+              onClick={() => void handleToggleCapturePref('clipboard_watch_enabled', !clipboardWatch)}
+              className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                clipboardWatch
+                  ? 'bg-[var(--tf-accent)] border-[var(--tf-accent)] text-white'
+                  : 'bg-[var(--tf-surface)] border-[var(--tf-border)] text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)]'
+              }`}
+            >
+              {clipboardWatch ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
+
+          <div className="p-4 rounded-xl bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)] flex items-start justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <Globe className="w-4 h-4 text-[var(--tf-accent)] mt-0.5 shrink-0" />
+              <div className="space-y-1">
+                <div className="text-sm font-medium text-[var(--tf-text)]">
+                  Capture Browser Downloads & Drag-and-Drop Links
+                </div>
+                <p className="text-xs text-[var(--tf-text-secondary)] leading-relaxed">
+                  Enables drag-and-drop URL capture anywhere in TurboFetch, <code className="text-[var(--tf-text)]">?capture=</code> handoff links, and interception via the Chrome/Edge Manifest V3 companion extension in{' '}
+                  <code className="text-[var(--tf-text)]">clients/browser_extension/</code>.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={browserCapture}
+              onClick={() => void handleToggleCapturePref('browser_capture_enabled', !browserCapture)}
+              className={`shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                browserCapture
+                  ? 'bg-[var(--tf-accent)] border-[var(--tf-accent)] text-white'
+                  : 'bg-[var(--tf-surface)] border-[var(--tf-border)] text-[var(--tf-text-secondary)] hover:text-[var(--tf-text)]'
+              }`}
+            >
+              {browserCapture ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
+        </div>
+      </section>
 
       <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-6 space-y-3">
         <h2 className="text-base font-semibold text-[var(--tf-text)]">

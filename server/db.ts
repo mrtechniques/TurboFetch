@@ -45,6 +45,8 @@ export function initDatabase(): void {
       theme_mode TEXT NOT NULL DEFAULT 'light',
       creator_name TEXT NOT NULL DEFAULT 'Shajith',
       creator_github_url TEXT NOT NULL DEFAULT '',
+      clipboard_watch_enabled INTEGER NOT NULL DEFAULT 0,
+      browser_capture_enabled INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
 
@@ -252,6 +254,8 @@ export function initDatabase(): void {
   ensureColumn('app_settings', 'theme_mode', "TEXT NOT NULL DEFAULT 'light'");
   ensureColumn('app_settings', 'creator_name', "TEXT NOT NULL DEFAULT 'Shajith'");
   ensureColumn('app_settings', 'creator_github_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('app_settings', 'clipboard_watch_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('app_settings', 'browser_capture_enabled', 'INTEGER NOT NULL DEFAULT 0');
 
   ensureColumn('download_jobs', 'chunk_mode', "TEXT NOT NULL DEFAULT 'automatic'");
   ensureColumn('download_jobs', 'requested_chunks', 'INTEGER NOT NULL DEFAULT 8');

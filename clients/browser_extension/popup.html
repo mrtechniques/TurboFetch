@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>TURBOFETCH Capture</title>
+    <style>
+      body {
+        font-family: Inter, system-ui, sans-serif;
+        width: 310px;
+        margin: 0;
+        padding: 14px;
+        background: #ffffff;
+        color: #0f172a;
+      }
+      h1 {
+        font-size: 14px;
+        margin: 0 0 8px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        color: #475569;
+        margin-top: 10px;
+        margin-bottom: 4px;
+      }
+      input[type='text'],
+      input[type='password'],
+      input[type='url'] {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 9px;
+        border: 1px solid #cbd5e1;
+        border-radius: 6px;
+        font-size: 12px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 10px;
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      button {
+        margin-top: 12px;
+        width: 100%;
+        padding: 8px;
+        border: none;
+        border-radius: 6px;
+        background: #2563eb;
+        color: #ffffff;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      #status {
+        margin-top: 8px;
+        font-size: 11px;
+        color: #16a34a;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>TURBOFETCH Browser Capture</h1>
+    <div class="row">
+      <span>Intercept browser downloads</span>
+      <input id="enabled" type="checkbox" />
+    </div>
+    <label for="localEngineUrl">Local Python IPC Endpoint</label>
+    <input id="localEngineUrl" type="url" placeholder="http://127.0.0.1:47820" />
+    <label for="ipcToken">Local IPC Bearer Token</label>
+    <input id="ipcToken" type="password" placeholder="TURBOFETCH_IPC_TOKEN" />
+    <label for="controlPlaneUrl">Web Control Plane URL (Fallback)</label>
+    <input id="controlPlaneUrl" type="url" placeholder="https://your-turbofetch-app" />
+    <button id="save" type="button">Save Settings</button>
+    <div id="status"></div>
+    <script src="popup.js"></script>
+  </body>
+</html>

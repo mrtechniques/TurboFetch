@@ -164,6 +164,8 @@ export interface AppSettings {
   theme_mode?: ThemeMode;
   creator_name?: string;
   creator_github_url?: string;
+  clipboard_watch_enabled?: number;
+  browser_capture_enabled?: number;
   updated_at: string;
 }
 
