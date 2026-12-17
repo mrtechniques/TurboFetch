@@ -647,6 +647,8 @@ export default function App() {
                 {activeScreen === 'dashboard' && (
                   <DashboardScreen
                     jobs={jobs}
+                    chunksByJob={chunksByJob}
+                    eventsByJob={eventsByJob}
                     activeProfile={activeProfile}
                     localEngineReachable={localEngineHealth.reachable}
                     telemetry={telemetry}

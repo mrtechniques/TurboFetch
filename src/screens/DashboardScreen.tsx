@@ -4,15 +4,21 @@ import {
   formatBytes,
   formatEta,
   formatSpeed,
+  type ChunkRecord,
+  type DownloadEventRecord,
   type DownloadJob,
   type DownloadProfileId,
   type ScreenId,
   type TelemetryPoint,
 } from '../types/turbofetch';
 import { StatusText } from '../components/common/StatusText';
+import { deriveAnimationState } from '../animations/turbofetchAnimationStates';
+import { TurboFetchTransferVisualizer } from '../components/animations/TurboFetchTransferVisualizer';
 
 interface DashboardScreenProps {
   jobs: DownloadJob[];
+  chunksByJob: Record<string, ChunkRecord[]>;
+  eventsByJob: Record<string, DownloadEventRecord[]>;
   activeProfile: DownloadProfileId;
   localEngineReachable: boolean;
   telemetry: TelemetryPoint[];
@@ -24,6 +30,8 @@ interface DashboardScreenProps {
 
 export function DashboardScreen({
   jobs,
+  chunksByJob,
+  eventsByJob,
   activeProfile,
   localEngineReachable,
   telemetry,
@@ -249,6 +257,41 @@ export function DashboardScreen({
         </div>
       </section>
 
+      {/* Active Engine-Driven Transfer Stage (shown only when an active transfer exists) */}
+      {runningJobs.length > 0 && (() => {
+        const leadJob = runningJobs[0];
+        const leadChunks = chunksByJob[leadJob.id] || [];
+        const leadEvents = eventsByJob[leadJob.id] || [];
+        const leadPct =
+          leadJob.total_bytes && leadJob.total_bytes > 0
+            ? Math.min(100, Math.round((leadJob.downloaded_bytes / leadJob.total_bytes) * 100))
+            : 0;
+        return (
+          <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--tf-text-secondary)]">
+                  Live Transfer Identity
+                </div>
+                <h2 className="text-sm font-semibold text-[var(--tf-text)] truncate">
+                  {leadJob.filename}
+                </h2>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-[var(--tf-accent)] font-semibold shrink-0">
+                {formatSpeed(leadJob.speed_bps)}
+              </span>
+            </div>
+            <TurboFetchTransferVisualizer
+              state={deriveAnimationState(leadJob, leadChunks, leadEvents)}
+              progressPercent={leadPct}
+              logicalChunks={leadChunks.length || leadJob.requested_chunks || 1}
+              activeConnections={leadJob.active_connections}
+              variant="detailed"
+            />
+          </section>
+        );
+      })()}
+
       {/* Recent Transfers List */}
       <section className="bg-[var(--tf-surface)] border border-[var(--tf-border)] rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--tf-border)] flex items-center justify-between gap-4">
@@ -296,13 +339,24 @@ export function DashboardScreen({
                   : job.status === 'completed'
                     ? 100
                     : 0;
+              const jobChunks = chunksByJob[job.id] || [];
+              const jobEvents = eventsByJob[job.id] || [];
+              const animState = deriveAnimationState(job, jobChunks, jobEvents);
               return (
                 <div
                   key={job.id}
                   className="px-5 py-4 hover:bg-[var(--tf-surface-hover)] transition-colors"
                 >
                   <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-                    <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                      <TurboFetchTransferVisualizer
+                        state={animState}
+                        progressPercent={pct}
+                        logicalChunks={jobChunks.length || job.requested_chunks || 1}
+                        activeConnections={job.active_connections}
+                        variant="compact"
+                      />
+                      <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-3 flex-wrap">
                         <span className="text-sm font-medium text-[var(--tf-text)] truncate max-w-md">
                           {job.filename}
@@ -319,6 +373,7 @@ export function DashboardScreen({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span>{job.active_connections} conn</span>
+                      </div>
                       </div>
                     </div>
 

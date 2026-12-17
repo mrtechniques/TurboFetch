@@ -24,6 +24,8 @@ import {
 } from '../types/turbofetch';
 import { StatusText } from '../components/common/StatusText';
 import { DownloadDetailsPanel } from '../components/downloads/DownloadDetailsPanel';
+import { deriveAnimationState } from '../animations/turbofetchAnimationStates';
+import { TurboFetchTransferVisualizer } from '../components/animations/TurboFetchTransferVisualizer';
 
 interface ActiveDownloadsScreenProps {
   jobs: DownloadJob[];
@@ -125,11 +127,20 @@ export function ActiveDownloadsScreen({
             ).length;
             const failedChunks = chunks.filter((c) => c.status === 'FAILED').length;
             const isExpanded = expandedJobId === job.id;
+            const animState = deriveAnimationState(job, chunks, eventsByJob[job.id] || []);
 
             return (
               <div key={job.id} className="p-4 sm:p-5 space-y-3">
                 <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                    <TurboFetchTransferVisualizer
+                      state={animState}
+                      progressPercent={pct}
+                      logicalChunks={chunks.length || job.requested_chunks || 1}
+                      activeConnections={job.active_connections}
+                      variant="compact"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-3 flex-wrap">
                       <h3 className="text-sm font-semibold text-[var(--tf-text)] truncate max-w-xl">
                         {job.filename}
@@ -170,6 +181,7 @@ export function ActiveDownloadsScreen({
                         Chunks: {completedChunks} done, {activeChunks} active, {pendingChunks} pending,{' '}
                         {failedChunks} failed
                       </span>
+                    </div>
                     </div>
                   </div>
 

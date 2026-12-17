@@ -16,6 +16,9 @@ import {
   formatTimestamp,
   type DownloadJob,
 } from '../types/turbofetch';
+import { deriveAnimationState } from '../animations/turbofetchAnimationStates';
+import { TurboFetchTransferVisualizer } from '../components/animations/TurboFetchTransferVisualizer';
+import { getLocalIpcToken } from '../services/localEngineClient';
 
 interface CompletedDownloadsScreenProps {
   jobs: DownloadJob[];
@@ -81,8 +84,10 @@ export function CompletedDownloadsScreen({
 
     try {
       const endpoint = mode === 'file' ? 'open-file' : 'open-folder';
+      const ipcToken = getLocalIpcToken();
       const res = await fetch(`${localEngineUrl.replace(/\/$/, '')}/jobs/${job.id}/${endpoint}`, {
         method: 'POST',
+        headers: ipcToken ? { Authorization: `Bearer ${ipcToken}` } : undefined,
       });
       if (!res.ok) {
         setActionNotice(
@@ -128,7 +133,15 @@ export function CompletedDownloadsScreen({
                 key={job.id}
                 className="p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-[var(--tf-surface-hover)] transition-colors"
               >
-                <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                  <TurboFetchTransferVisualizer
+                    state={deriveAnimationState(job)}
+                    progressPercent={100}
+                    logicalChunks={job.effective_chunks || job.requested_chunks || 1}
+                    activeConnections={0}
+                    variant="compact"
+                  />
+                  <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="text-sm font-semibold text-[var(--tf-text)] truncate">
@@ -165,6 +178,7 @@ export function CompletedDownloadsScreen({
                       </button>
                     </div>
                   )}
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">

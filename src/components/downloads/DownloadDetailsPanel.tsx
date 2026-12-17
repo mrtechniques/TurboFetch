@@ -18,6 +18,9 @@ import {
 } from '../../services/localEngineClient';
 import { ChunkMonitorPanel } from './ChunkMonitorPanel';
 import { DownloadConfigurationPanel } from './DownloadConfigurationPanel';
+import { deriveAnimationState } from '../../animations/turbofetchAnimationStates';
+import { TurboFetchTransferVisualizer } from '../animations/TurboFetchTransferVisualizer';
+import { ChunkStreamVisualizer } from '../animations/ChunkStreamVisualizer';
 
 interface DownloadDetailsPanelProps {
   job: DownloadJob;
@@ -135,8 +138,26 @@ export function DownloadDetailsPanel({
           .join(' ')
       : `0,${height - 7} ${width},${height - 7}`;
 
+  const animState = deriveAnimationState(job, chunks, events);
+
   return (
     <div className="pt-4 mt-3 border-t border-[var(--tf-border)] space-y-5">
+      {/* Branded Engine-Driven Transfer Visualizer */}
+      <TurboFetchTransferVisualizer
+        state={animState}
+        progressPercent={pct}
+        logicalChunks={chunks.length || job.requested_chunks || 1}
+        activeConnections={job.active_connections}
+        variant="detailed"
+      />
+
+      {/* Per-Chunk Animated Data Streams */}
+      <ChunkStreamVisualizer
+        chunks={chunks}
+        configuredChunks={job.requested_chunks || 1}
+        activeConnections={job.active_connections}
+      />
+
       {/* Live Download Statistics Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
         <div className="p-3 rounded-lg bg-[var(--tf-bg-secondary)] border border-[var(--tf-border)]">

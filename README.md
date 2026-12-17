@@ -59,6 +59,11 @@ Before promoting a `.turbofetch.part` file to its final destination, the verifie
 - **Loopback IPC Security**: Local Python daemon binds only to `127.0.0.1`, enforces `Authorization: Bearer` tokens, limits payload sizes, and enforces an explicit CORS allowlist (`TURBOFETCH_ALLOWED_ORIGINS`).
 - **SSRF & Path Traversal Prevention**: Blocks loopback, private subnets, cloud metadata (`169.254.169.254`), `.local`/`.internal` hostnames, and embedded URL credentials (including across HTTP redirects), and confines output writes inside the chosen destination directory.
 
+### 6. Custom Branded Animation System
+- **12 Engine-Driven States**: `INITIALIZING`, `CONNECTING`, `DOWNLOADING`, `CHUNK_DOWNLOADING`, `RETRYING`, `PAUSED`, `RESUMING`, `VERIFYING`, `MERGING`, `COMPLETED`, `FAILED`, and `CANCELLED`—strictly mapped from real chunk, connection, and integrity-verification events.
+- **Per-Chunk Stream Visualization**: Displays each logical chunk as an independent stream lane separate from active network connection count; only actively downloading/retrying chunks animate.
+- **Cross-Platform & Accessible**: GPU-composited SVG/CSS vector visualizers in the Web UI plus reusable Lottie JSON and native Flutter painters in [`clients/shared/`](clients/shared/), automatically honoring `prefers-reduced-motion` and pausing when tabs or apps go into the background.
+
 ---
 
 ## Quick Start
