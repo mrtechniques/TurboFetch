@@ -1,0 +1,27 @@
+appId: com.turbofetch.windows
+productName: TurboFetch
+directories:
+  output: build
+files:
+  - dist/**
+  - electron/**
+  - package.json
+extraResources:
+  - from: python-engine/dist
+    to: python-engine
+    filter:
+      - "**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+portable:
+  artifactName: TurboFetch-Portable.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: TurboFetch-Setup.exe

@@ -57,7 +57,12 @@ class LocalIPCServer:
     to the local Python TurboFetchEngine process with Bearer token & CORS origin checks.
     """
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 47820, db_path: str = "./turbofetch_local.db") -> None:
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 47820,
+        db_path: str = os.environ.get("TURBOFETCH_LOCAL_DB", "./turbofetch_local.db"),
+    ) -> None:
         self.host = host
         self.port = port
         self.store = LocalStateStore(db_path)
@@ -454,6 +459,8 @@ class LocalIPCServer:
                 "Vary: Origin",
                 "Access-Control-Allow-Methods: GET, POST, PATCH, OPTIONS",
                 "Access-Control-Allow-Headers: Content-Type, Authorization",
+                "Access-Control-Allow-Private-Network: true",
+                "Access-Control-Max-Age: 600",
             ])
         headers.extend(["Connection: close", "", ""])
         writer.write("\r\n".join(headers).encode("utf-8") + body)

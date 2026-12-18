@@ -1,0 +1,35 @@
+{
+  "name": "turbofetch-windows",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TurboFetch standalone Windows desktop download manager",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "concurrently -k \"vite --config vite.config.ts\" \"wait-on http://127.0.0.1:5173 && cross-env TURBOFETCH_DEV_SERVER=http://127.0.0.1:5173 electron .\"",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "test": "node --test tests/*.test.js",
+    "package:engine": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-engine.ps1",
+    "dist": "npm run build && npm run package:engine && electron-builder --config electron-builder.yml",
+    "dist:portable": "npm run build && npm run package:engine && electron-builder --config electron-builder.yml --win portable",
+    "clean": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/clean.ps1"
+  },
+  "dependencies": {
+    "electron-store": "^10.1.0",
+    "lucide-react": "^0.468.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.0.3",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "wait-on": "^8.0.1"
+  }
+}

@@ -115,6 +115,52 @@ Additional documentation is available in [`docs/`](docs/):
 
 ---
 
+## TurboFetch Windows Desktop Application
+
+A standalone Windows desktop edition is available under [`desktop/windows/`](desktop/windows/). It uses Electron, React, and TypeScript for the native application interface and reuses the existing local Python TurboFetch download engine. The desktop interface opens directly into the dashboard and requires no login, password, remote server, or browser.
+
+### Key features
+
+- Native Windows download manager UI
+- Existing TurboFetch multi-chunk download core
+- Pause, resume, retry, cancel, queue, and history operations
+- Configurable connections and local download directory
+- Dark and light themes
+- System tray and native file/folder actions
+- Loopback-only bearer-authenticated Electron-to-Python IPC
+
+### Architecture
+
+Electron owns native desktop and process lifecycle behavior. A secure preload bridge exposes only controlled operations to the React renderer. The renderer communicates with the existing Python engine over `127.0.0.1:47820`; PyInstaller bundles that engine into the packaged application.
+
+### Windows compatibility
+
+The target is 64-bit Windows 10 and Windows 11. Packaged installer and portable builds are intended to contain Electron, Node runtime components, and Python engine dependencies, so end users do not need separately installed Python or Node.js. The application does not depend on Instabox.sh or the existing web server.
+
+### Installation
+
+Download `TurboFetch-Setup.exe` and run it, or use `TurboFetch-Portable.exe` without installation. Full implementation and build details are documented in [`desktop/windows/README.md`](desktop/windows/README.md).
+
+### Developer build
+
+```powershell
+powershell -ExecutionPolicy Bypass -File desktop/windows/scripts/install.ps1
+powershell -ExecutionPolicy Bypass -File desktop/windows/scripts/dev.ps1
+powershell -ExecutionPolicy Bypass -File desktop/windows/scripts/package-installer.ps1
+powershell -ExecutionPolicy Bypass -File desktop/windows/scripts/package-portable.ps1
+```
+
+Generated installer: `desktop/windows/build/TurboFetch-Setup.exe`  
+Generated portable executable: `desktop/windows/build/TurboFetch-Portable.exe`
+
+### Development status
+
+The Electron shell and React interface are implemented, and existing core unit tests remain the engine verification baseline. Installer, portable executable, Windows 10/11, and real packaged-download verification require execution on a Windows build host.
+
+Screenshots will be added after first packaged-run validation.
+
+---
+
 ## Credits
 
 Created and maintained by **Shajith** (`shajithtt786@gmail.com`).  
