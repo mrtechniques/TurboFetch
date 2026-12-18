@@ -3,19 +3,49 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
+const net = require("node:net");
 
-const IPC_PORT = 47820;
-const IPC_BASE = `http://127.0.0.1:${IPC_PORT}`;
+let IPC_PORT = 0;
+let IPC_BASE = "";
 const IPC_TOKEN = crypto.randomBytes(24).toString("hex");
 let mainWindow = null;
 let tray = null;
 let engineProcess = null;
 let isQuitting = false;
+let engineRestartTimer = null;
 
 function appDataPath(name) {
   const root = app.isPackaged ? app.getPath("userData") : path.join(__dirname, "..", ".local");
   fs.mkdirSync(root, { recursive: true });
   return path.join(root, name);
+}
+
+function logDir() {
+  const directory = appDataPath("logs");
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+function appendEngineLog(stream, data) {
+  const file = path.join(logDir(), stream === "stderr" ? "turbofetch-engine.err.log" : "turbofetch-engine.out.log");
+  fs.appendFileSync(file, data.toString(), { encoding: "utf8" });
+}
+
+function findAvailablePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("Could not allocate a local engine port."));
+        return;
+      }
+      const port = address.port;
+      server.close((error) => error ? reject(error) : resolve(port));
+    });
+  });
 }
 
 async function requestEngine(method, route, body) {
@@ -52,14 +82,22 @@ function engineExecutable() {
 
 async function startEngine() {
   if (await engineHealth()) return;
+  if (!IPC_PORT) IPC_PORT = await findAvailablePort();
+  IPC_BASE = `http://127.0.0.1:${IPC_PORT}`;
   const packaged = engineExecutable();
   if (packaged && fs.existsSync(packaged)) {
+    const engineWorkingDirectory = appDataPath("engine");
+    fs.mkdirSync(engineWorkingDirectory, { recursive: true });
     engineProcess = spawn(packaged, [], {
       env: {
         ...process.env,
         TURBOFETCH_IPC_TOKEN: IPC_TOKEN,
+        TURBOFETCH_IPC_PORT: String(IPC_PORT),
         TURBOFETCH_LOCAL_DB: appDataPath("turbofetch.db"),
       },
+      cwd: engineWorkingDirectory,
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
       windowsHide: true,
     });
   } else {
@@ -70,16 +108,22 @@ async function startEngine() {
         ...process.env,
         PYTHONPATH: path.join(repoRoot, "engine"),
         TURBOFETCH_IPC_TOKEN: IPC_TOKEN,
+        TURBOFETCH_IPC_PORT: String(IPC_PORT),
         TURBOFETCH_LOCAL_DB: appDataPath("turbofetch.db"),
       },
+      stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
       windowsHide: true,
     });
   }
 
-  engineProcess.stderr?.on("data", (data) => console.error("[engine]", data.toString()));
+  engineProcess.stdout?.on("data", (data) => appendEngineLog("stdout", data));
+  engineProcess.stderr?.on("data", (data) => appendEngineLog("stderr", data));
   engineProcess.on("exit", (code) => {
-    if (!isQuitting && code !== 0) {
-      setTimeout(startEngine, 1500).unref();
+    engineProcess = null;
+    if (!isQuitting) {
+      engineRestartTimer = setTimeout(startEngine, 1500);
+      engineRestartTimer.unref();
     }
   });
 
@@ -91,6 +135,10 @@ async function startEngine() {
 }
 
 function stopEngine() {
+  if (engineRestartTimer) {
+    clearTimeout(engineRestartTimer);
+    engineRestartTimer = null;
+  }
   if (!engineProcess || engineProcess.killed) return;
   engineProcess.kill();
   engineProcess = null;

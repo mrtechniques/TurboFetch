@@ -1,28 +1,45 @@
 # -*- mode: python ; coding: utf-8 -*-
-from pathlib import Path
+from PyInstaller.utils.hooks import collect_all
 
-repo_root = Path(SPECPATH).resolve().parents[2]
-engine_root = repo_root / "engine"
+datas = []
+binaries = []
+hiddenimports = []
+tmp_ret = collect_all('turbofetch_core')
+datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+
 
 a = Analysis(
-    [str(engine_root / "turbofetch_core" / "ipc_server.py")],
-    pathex=[str(repo_root)],
-    binaries=[],
-    datas=[],
-    hiddenimports=["turbofetch_core"],
+    ['D:/CODES/TurboFetch/desktop/windows/python-engine/engine_entry.py'],
+    pathex=['D:/CODES/TurboFetch/engine'],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
     noarchive=False,
+    optimize=0,
 )
 pyz = PYZ(a.pure)
+
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
     a.datas,
     [],
-    name="turbofetch-engine",
+    name='turbofetch-engine',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=True,
+    upx_exclude=[],
+    runtime_tmpdir=None,
     console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
 )

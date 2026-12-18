@@ -10,7 +10,7 @@ TurboFetch Windows is an authentication-free Electron desktop application that r
 - **Secure preload:** uses `contextIsolation` and exposes only validated TurboFetch operations to the React renderer.
 - **React + Vite:** desktop interface with dashboard, queue, history, settings, and download actions.
 - **Python engine:** reuses `engine/turbofetch_core/`; it is bundled with PyInstaller for distribution.
-- **Loopback IPC:** the engine listens on `127.0.0.1:47820` with a random per-process bearer token.
+- **Loopback IPC:** Electron allocates a free localhost port, then passes that port and a random bearer token to the engine. This prevents accidental connections to another TurboFetch process.
 
 ## Technology stack
 
@@ -53,7 +53,9 @@ The Electron process starts the local engine. In development mode, the Python mo
 
 ## Engine integration
 
-The desktop app calls the existing `/jobs`, `/jobs/{id}/metrics`, `/jobs/{id}/{action}`, `/settings`, and `/health` IPC endpoints. Download data and history remain in the existing SQLite-backed core. Packaged builds run a generated `turbofetch-engine.exe`.
+The desktop app calls the existing `/jobs`, `/jobs/{id}/metrics`, `/jobs/{id}/{action}`, `/settings`, and `/health` IPC endpoints. Download data and history remain in the existing SQLite-backed core. Packaged builds run `process.resourcesPath/python-engine/turbofetch-engine.exe`, while electron-builder copies `desktop/windows/python-engine/dist/` to `python-engine/` in application resources.
+
+The engine runs with hidden, non-interactive process settings. Standard output and standard error are written to `turbofetch-engine.out.log` and `turbofetch-engine.err.log` in the application's log directory.
 
 ## Storage
 
