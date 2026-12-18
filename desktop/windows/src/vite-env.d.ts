@@ -30,8 +30,6 @@ interface TurboFetchApi {
   app: { getVersion(): Promise<string> };
 }
 
-declare global {
-  interface Window {
-    turboFetch: TurboFetchApi;
-  }
+interface Window {
+  turboFetch: TurboFetchApi;
 }
