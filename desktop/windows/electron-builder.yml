@@ -16,6 +16,7 @@ win:
     - target: nsis
       arch:
         - x64
+  icon: resources/icon.ico
 portable:
   artifactName: TurboFetch-Portable.exe
 nsis:

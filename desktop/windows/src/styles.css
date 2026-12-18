@@ -33,6 +33,8 @@ button { cursor: pointer; }
 .brand { display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 8px; }
 .brand strong { display: block; font-size: 16px; }
 .brand small { color: var(--muted); font-size: 11px; }
+.brand-logo { width: 44px; height: 44px; object-fit: contain; flex: 0 0 44px; }
+.about-logo { width: 240px; max-width: 70%; height: auto; margin: 0 auto 18px; }
 .brand-mark { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(135deg, #6258e8, #9a72ff); color: white; }
 .brand-mark.large { width: 56px; height: 56px; margin: auto; }
 nav { display: flex; flex-direction: column; gap: 4px; margin-top: 18px; }

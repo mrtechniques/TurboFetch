@@ -148,7 +148,7 @@ function App() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand"><div className="brand-mark"><Download size={20} /></div><div><strong>TurboFetch</strong><small>Local download manager</small></div></div>
+        <div className="brand"><img className="brand-logo" src="/TurboFetch%20Rocket%20Logo.png" alt="" /><div><strong>TurboFetch</strong><small>Local download manager</small></div></div>
         <nav>
           {sections.map((item) => {
             const Icon = item.icon;
@@ -203,7 +203,7 @@ function App() {
             </section>
           )}
           {section === "about" && (
-            <section className="panel about"><div className="brand-mark large"><Download size={28} /></div><h2>TurboFetch</h2><p>Local Windows download manager powered by the TurboFetch Python engine.</p><p className="muted">Authentication-free. No cloud backend or external Python runtime in packaged builds.</p></section>
+            <section className="panel about"><img className="about-logo" src="/TurboFetch%20Rocket%20Logo.png" alt="TurboFetch rocket logo" /><h2>TurboFetch</h2><p>Local Windows download manager powered by the TurboFetch Python engine.</p><p className="muted">Built by mr_techniques</p><p className="muted">Authentication-free. No cloud backend or external Python runtime in packaged builds.</p></section>
           )}
         </div>
       </main>

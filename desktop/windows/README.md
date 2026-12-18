@@ -3,6 +3,7 @@
 ## Overview
 
 TurboFetch Windows is an authentication-free Electron desktop application that runs the existing `turbofetch_core` Python download engine locally. It does not require the web dashboard, Instabox.sh, an external Python or Node.js runtime in packaged builds, or a remote TurboFetch server.
+The application uses the official TurboFetch rocket logo and is built by mr_techniques.
 
 ## Architecture
 
